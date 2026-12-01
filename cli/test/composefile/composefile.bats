@@ -58,6 +58,12 @@ stub_yq_inplace_counter() {
 }
 
 @test "add_settings_volume adds settings mount to proxy service" {
+	# verify_relative_path requires the settings file to exist beside the
+	# compose file. PROXY_COMPOSE_FILE lives in sandcat/, so the relative
+	# path is sandcat/.sandcat/settings.json.
+	mkdir -p "$BATS_TEST_TMPDIR/sandcat/.sandcat"
+	touch "$BATS_TEST_TMPDIR/sandcat/.sandcat/settings.json"
+
 	add_settings_volume "$PROXY_COMPOSE_FILE" ".sandcat/settings.json"
 
 	yq -e '.services.mitmproxy.volumes[] | select(. == ".sandcat:/config/project:ro")' "$PROXY_COMPOSE_FILE"

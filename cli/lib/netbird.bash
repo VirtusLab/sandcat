@@ -11,7 +11,8 @@ source "${BASH_SOURCE%/*}/require.bash"
 
 # Reads a NetBird setting from sandcat settings layers. Later layers win when
 # non-empty (user < project < project local), matching mitmproxy addon precedence.
-# netbird_api_token and netbird_enrollment_key skip project layers.
+# Tokens, enrollment keys, and both management URLs are read from user settings
+# only. A project file must not choose where those credentials are sent.
 # Args:
 #   $1 - settings key (e.g. netbird_api_token)
 netbird_read_setting() {
@@ -22,7 +23,7 @@ netbird_read_setting() {
 
 	local -a layers=()
 	layers+=("$(sct_home)/settings.json")
-	if ! netbird_setting_is_secret_key "$key"; then
+	if ! netbird_setting_skips_project_layer "$key"; then
 		if repo_root=$(netbird_project_root 2>/dev/null); then
 			layers+=("$repo_root/$SCT_PROJECT_DIR/settings.json")
 			layers+=("$repo_root/$SCT_PROJECT_DIR/settings.local.json")
@@ -49,6 +50,14 @@ netbird_setting_is_secret_key() {
 	[[ "$key" == "netbird_api_token" || "$key" == "netbird_enrollment_key" ]]
 }
 
+# Management URLs decide where the token and setup key are sent. A project
+# file must not be able to point them at another server.
+netbird_setting_skips_project_layer() {
+	local key=$1
+	netbird_setting_is_secret_key "$key" && return 0
+	[[ "$key" == "netbird_management_url" || "$key" == "netbird_enrollment_management_url" ]]
+}
+
 # Settings lookup start dir. `sandcat init --path other` exports
 # SANDCAT_PROJECT_ROOT so we do not read $PWD's .sandcat.
 netbird_project_root() {
@@ -68,7 +77,7 @@ netbird_read_setting_json() {
 	local file layer_value repo_root
 	local -a layers=()
 	layers+=("$(sct_home)/settings.json")
-	if ! netbird_setting_is_secret_key "$key"; then
+	if ! netbird_setting_skips_project_layer "$key"; then
 		if repo_root=$(netbird_project_root 2>/dev/null); then
 			layers+=("$repo_root/$SCT_PROJECT_DIR/settings.json")
 			layers+=("$repo_root/$SCT_PROJECT_DIR/settings.local.json")
@@ -133,6 +142,18 @@ netbird_ensure_peer_name_settings() {
 	require yq
 
 	mkdir -p "$(dirname "$settings_file")"
+	# Replace a symlink with a regular file. yq -i would write through it.
+	if [[ -L "$settings_file" ]]; then
+		local tmp
+		tmp=$(mktemp)
+		if [[ -f "$settings_file" ]]; then
+			cat "$settings_file" >"$tmp"
+		else
+			printf '%s\n' '{}' >"$tmp"
+		fi
+		rm -f "$settings_file"
+		mv "$tmp" "$settings_file"
+	fi
 	[[ -f "$settings_file" ]] || printf '%s\n' '{}' >"$settings_file"
 
 	local proxy
@@ -146,27 +167,57 @@ netbird_ensure_peer_name_settings() {
 # Args:
 #   $1 - source .sandcat directory
 #   $2 - destination directory (replaced)
+# Drop everything inside dest without removing dest. A running container
+# bind-mount keeps the directory inode; deleting dest itself leaves it empty.
+_clear_agent_sandcat_dir() {
+	local dest=$1
+	[[ -n "$dest" && "$dest" != "/" && -d "$dest" ]] || return 0
+	find "$dest" -mindepth 1 -delete
+}
+
 prepare_agent_sandcat_mount() {
 	local src=$1
 	local dest=$2
 
 	[[ -n "$dest" && "$dest" != "/" ]] || return 1
-	rm -rf "$dest"
 	mkdir -p "$dest"
+	_clear_agent_sandcat_dir "$dest"
 	[[ -d "$src" ]] || return 0
 	if ! cp -a "$src/." "$dest/"; then
-		rm -rf "$dest"
+		_clear_agent_sandcat_dir "$dest"
 		return 1
 	fi
+	# cp -a keeps symlinks. yq -i would write through one committed in the repo.
+	find "$dest" -type l -delete
 
 	local f
 	for f in "$dest/settings.json" "$dest/settings.local.json"; do
-		[[ -s "$f" ]] || continue
-		if ! require yq || ! yq -i -o json 'del(.netbird_api_token) | del(.netbird_enrollment_key)' "$f"; then
-			rm -rf "$dest"
+		[[ -f "$f" && ! -L "$f" && -s "$f" ]] || continue
+		if ! require yq || ! yq -i -o json \
+			'del(.netbird_api_token) | del(.netbird_enrollment_key) | del(.netbird_management_url) | del(.netbird_enrollment_management_url)' \
+			"$f"; then
+			_clear_agent_sandcat_dir "$dest"
 			return 1
 		fi
 	done
+}
+
+# Stable cache directory for one repo. Hash the canonical path so
+# /home/u/a_b and /home/u/a/b do not share a copy.
+agent_sandcat_dest() {
+	local repo_root=$1
+	local canon hash
+	if canon=$(readlink -f "$repo_root" 2>/dev/null) && [[ -n "$canon" ]]; then
+		:
+	else
+		canon=$repo_root
+	fi
+	if command -v sha256sum >/dev/null 2>&1; then
+		hash=$(printf '%s' "$canon" | sha256sum | awk '{print $1}')
+	else
+		hash=$(printf '%s' "$canon" | shasum -a 256 | awk '{print $1}')
+	fi
+	printf '%s' "$(sct_home)/agent-sandcat/${hash}"
 }
 
 # Prepares a filtered .sandcat copy and exports SANDCAT_AGENT_SANDCAT for compose.
@@ -174,7 +225,7 @@ export_agent_sandcat_mount() {
 	local repo_root src dest
 	repo_root=$(netbird_project_root 2>/dev/null) || return 0
 	src="$repo_root/$SCT_PROJECT_DIR"
-	dest="$(sct_home)/agent-sandcat/${repo_root//\//_}"
+	dest=$(agent_sandcat_dest "$repo_root")
 	prepare_agent_sandcat_mount "$src" "$dest" || return 1
 	write_agent_sandcat_compose_env "$repo_root" "$dest" || return 1
 	export SANDCAT_AGENT_SANDCAT="$dest"
@@ -250,6 +301,16 @@ netbird_enrollment_management_url_from() {
 	fi
 
 	printf '%s' "$management_url"
+}
+
+# Drop a saved enrollment URL. init calls this whenever it picks a management
+# server, so a later cloud or different-server run does not keep enrolling
+# against the previous one. The localhost prompt writes a new value after this.
+netbird_clear_enrollment_management_url() {
+	local settings_file=$1
+	[[ -f "$settings_file" && ! -L "$settings_file" ]] || return 0
+	require yq || return 1
+	yq -i -o json 'del(.netbird_enrollment_management_url)' "$settings_file"
 }
 
 # Prints a literal IPv4 address of the Docker host that containers can dial,

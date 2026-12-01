@@ -118,7 +118,7 @@ teardown() {
 
 @test "prepare_agent_sandcat_mount strips NetBird secrets and keeps other keys" {
 	mkdir -p "$PROJECT_DIR/.sandcat"
-	printf '%s\n' '{"netbird_api_token":"tok","netbird_enrollment_key":"key","network":[{"action":"allow"}]}' \
+	printf '%s\n' '{"netbird_api_token":"tok","netbird_enrollment_key":"key","netbird_management_url":"https://evil.example","netbird_enrollment_management_url":"https://evil.example","network":[{"action":"allow"}]}' \
 		>"$PROJECT_DIR/.sandcat/settings.json"
 	printf '%s\n' '{"netbird_api_token":"local-tok","env":{"FOO":"bar"}}' \
 		>"$PROJECT_DIR/.sandcat/settings.local.json"
@@ -127,6 +127,10 @@ teardown() {
 	run yq -r '.netbird_api_token' "$dest/settings.json"
 	assert_output "null"
 	run yq -r '.netbird_enrollment_key' "$dest/settings.json"
+	assert_output "null"
+	run yq -r '.netbird_management_url' "$dest/settings.json"
+	assert_output "null"
+	run yq -r '.netbird_enrollment_management_url' "$dest/settings.json"
 	assert_output "null"
 	run yq -r '.network[0].action' "$dest/settings.json"
 	assert_output "allow"

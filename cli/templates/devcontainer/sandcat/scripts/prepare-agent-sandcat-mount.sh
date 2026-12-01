@@ -97,11 +97,29 @@ _write_env() {
 	mv "$tmp" "$envf"
 }
 
+# Same path scheme as agent_sandcat_dest in cli/lib/netbird.bash. Hash the
+# canonical repo path so /home/u/a_b and /home/u/a/b do not share a copy.
+_agent_sandcat_dest() {
+	local repo_root=$1
+	local canon hash
+	if canon=$(readlink -f "$repo_root" 2>/dev/null) && [[ -n "$canon" ]]; then
+		:
+	else
+		canon=$repo_root
+	fi
+	if command -v sha256sum >/dev/null 2>&1; then
+		hash=$(printf '%s' "$canon" | sha256sum | awk '{print $1}')
+	else
+		hash=$(printf '%s' "$canon" | shasum -a 256 | awk '{print $1}')
+	fi
+	printf '%s\n' "${HOME}/.config/sandcat/agent-sandcat/${hash}"
+}
+
 # Last-resort copy when the CLI/yq refresh cannot run. Prefer an existing
 # stripped dest from `sandcat init` over copying live settings.
 _fallback_env() {
 	local dest
-	dest="${HOME}/.config/sandcat/agent-sandcat/${root//\//_}"
+	dest=$(_agent_sandcat_dest "$root")
 	if [[ -d "$dest" ]]; then
 		_sct_init_log "keeping existing filtered copy at $dest"
 		_write_env "$dest"
@@ -110,6 +128,7 @@ _fallback_env() {
 	mkdir -p "$dest"
 	if [[ -d "$root/.sandcat" ]]; then
 		cp -a "$root/.sandcat/." "$dest/" || true
+		find "$dest" -type l -delete
 		_sct_init_log "warning: copied .sandcat without yq secret strip"
 	fi
 	_write_env "$dest"

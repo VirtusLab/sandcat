@@ -357,6 +357,8 @@ EOF
 	assert_output '""'
 	run yq '.netbird_management_url' "$SCT_HOME_DIR/settings.json"
 	assert_output '""'
+	run yq -r '.netbird_enrollment_management_url' "$SCT_HOME_DIR/settings.json"
+	assert_output "null"
 }
 
 @test "init rejects --netbird-management-url without --netbird" {
@@ -389,6 +391,36 @@ EOF
 
 	run init --agent claude --ide vscode --name test --path "$PROJECT_DIR" --stacks "" --proxy web --features "" --secret-provider none --netbird --netbird-management-url https://selected.example.com
 	assert_success
+}
+
+@test "init --netbird clears a stale enrollment URL when selecting cloud" {
+	printf '%s\n' '{"netbird_enrollment_management_url":"http://192.168.1.9:33073","netbird_management_url":"http://localhost:33073"}' \
+		>"$SCT_HOME_DIR/settings.json"
+	stub settings "$PROJECT_DIR/.sandcat/settings.json claude vscode : :"
+	stub devcontainer \
+		"--settings-file .sandcat/settings.json --project-path * --agent claude --ide vscode --name test --stacks * --proxy web --secret-provider none --netbird : :"
+
+	run init --agent claude --ide vscode --name test --path "$PROJECT_DIR" --stacks "" --proxy web --features "" --secret-provider none --netbird
+	assert_success
+	run yq -r '.netbird_enrollment_management_url' "$SCT_HOME_DIR/settings.json"
+	assert_output "null"
+	run yq -r '.netbird_management_url' "$SCT_HOME_DIR/settings.json"
+	assert_output ""
+}
+
+@test "init --netbird-management-url clears a stale enrollment URL" {
+	printf '%s\n' '{"netbird_enrollment_management_url":"http://192.168.1.9:33073"}' \
+		>"$SCT_HOME_DIR/settings.json"
+	stub settings "$PROJECT_DIR/.sandcat/settings.json claude vscode : :"
+	stub devcontainer \
+		"--settings-file .sandcat/settings.json --project-path * --agent claude --ide vscode --name test --stacks * --proxy web --secret-provider none --netbird-management-url https://management.example.com --netbird : :"
+
+	run init --agent claude --ide vscode --name test --path "$PROJECT_DIR" --stacks "" --proxy web --features "" --secret-provider none --netbird --netbird-management-url https://management.example.com
+	assert_success
+	run yq -r '.netbird_enrollment_management_url' "$SCT_HOME_DIR/settings.json"
+	assert_output "null"
+	run yq -r '.netbird_management_url' "$SCT_HOME_DIR/settings.json"
+	assert_output "https://management.example.com"
 }
 
 @test "init --netbird without management URL uses cloud summary" {

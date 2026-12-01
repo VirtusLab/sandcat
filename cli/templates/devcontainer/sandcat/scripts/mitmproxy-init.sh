@@ -197,11 +197,15 @@ install_upstream_ca_bundles() {
 lockdown_wt0_ingress() {
     local iface="${1:-$NETBIRD_IFACE}"
     command -v iptables >/dev/null 2>&1 || return 0
-    ip link show "$iface" >/dev/null 2>&1 || return 0
+    # Install before wt0 exists. iptables stores the interface name and
+    # matches it once NetBird creates the device, so there is no open window
+    # between `netbird up` and this function.
     iptables -C INPUT -i "$iface" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null \
         || iptables -I INPUT -i "$iface" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
     iptables -C INPUT -i "$iface" -j DROP 2>/dev/null \
         || iptables -A INPUT -i "$iface" -j DROP
+    iptables -C FORWARD -i "$iface" -j DROP 2>/dev/null \
+        || iptables -I FORWARD -i "$iface" -j DROP
 }
 
 ensure_mitmweb_password() {
@@ -218,19 +222,14 @@ ensure_mitmweb_password() {
 # Mesh enrollment must not block the L7 proxy (healthcheck / wg-client).
 maybe_start_netbird_mesh() {
     export NETBIRD_AFTER_UP=lockdown_wt0_ingress
+    # Rules must be in place before netbird up creates wt0. The after-up
+    # hook installs them again; both calls are idempotent.
+    lockdown_wt0_ingress "$NETBIRD_IFACE"
     local _settings_file="/config/settings.json"
     local _setup_key_from_compose=0
     [[ -n "${NB_SETUP_KEY:-}" ]] && _setup_key_from_compose=1
-    if [[ -f "$_settings_file" ]] && command -v jq >/dev/null 2>&1; then
-        if [[ -z "${NB_MANAGEMENT_URL:-}" ]]; then
-            local _enrollment_url
-            _enrollment_url=$(jq -r '.netbird_enrollment_management_url // .netbird_management_url // empty' "$_settings_file" 2>/dev/null || true)
-            if [[ -n "$_enrollment_url" ]]; then
-                NB_MANAGEMENT_URL="$_enrollment_url"
-                export NB_MANAGEMENT_URL
-            fi
-        fi
-    fi
+    # Management URLs come from the host environment (user settings). The
+    # mounted project settings must not choose where the setup key is sent.
 
     if ! netbird_prepare_enroll_credentials; then
         echo "[mitmproxy] Failed to prepare NetBird enroll credentials; starting L7 proxy without mesh." >&2

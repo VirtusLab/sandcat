@@ -22,7 +22,7 @@ path_without_yq() {
 	local fake_bin="$BATS_TEST_TMPDIR/no-yq-bin"
 	mkdir -p "$fake_bin"
 	local cmd
-	for cmd in bash sh mkdir rm cp mv cat grep mktemp chmod ln stat; do
+	for cmd in bash sh mkdir rm cp mv cat grep mktemp chmod ln stat find; do
 		if command -v "$cmd" >/dev/null 2>&1 && [[ ! -e "$fake_bin/$cmd" ]]; then
 			ln -s "$(command -v "$cmd")" "$fake_bin/$cmd"
 		fi
@@ -65,16 +65,18 @@ path_without_yq() {
 	PATH="$(path_without_yq)" run prepare_agent_sandcat_mount "$PROJECT_DIR/.sandcat" "$dest"
 	assert_failure
 	refute_output --partial "tok"
-	[[ ! -e "$dest" ]]
+	[[ -d "$dest" ]]
+	[[ ! -f "$dest/settings.json" ]]
 }
 
 @test "export_agent_sandcat_mount does not export dest when prepare fails" {
 	echo '{"netbird_enrollment_key":"key"}' > "$PROJECT_DIR/.sandcat/settings.json"
 	local dest
-	dest="$(sct_home)/agent-sandcat/${PROJECT_DIR//\//_}"
+	dest="$(agent_sandcat_dest "$PROJECT_DIR")"
 	PATH="$(path_without_yq)" run export_agent_sandcat_mount
 	assert_failure
-	[[ ! -e "$dest" ]]
+	[[ -z "${SANDCAT_AGENT_SANDCAT:-}" ]]
+	[[ ! -f "$dest/settings.json" ]]
 }
 
 @test "export_agent_sandcat_mount writes SANDCAT_AGENT_SANDCAT into .devcontainer/.env" {
@@ -113,12 +115,52 @@ path_without_yq() {
 	assert_output "user-token"
 }
 
-@test "netbird_read_setting still prefers project settings for management URL" {
+@test "netbird_read_setting reads management URL from user settings only" {
 	echo '{"netbird_management_url": "https://user.example.com"}' > "$HOME/.config/sandcat/settings.json"
 	echo '{"netbird_management_url": "https://project.example.com"}' > "$PROJECT_DIR/.sandcat/settings.json"
 
 	run netbird_read_setting netbird_management_url
-	assert_output "https://project.example.com"
+	assert_output "https://user.example.com"
+}
+
+@test "netbird_read_setting reads enrollment URL from user settings only" {
+	echo '{"netbird_enrollment_management_url": "http://192.168.1.10:33073"}' > "$HOME/.config/sandcat/settings.json"
+	echo '{"netbird_enrollment_management_url": "http://attacker.example"}' > "$PROJECT_DIR/.sandcat/settings.json"
+
+	run netbird_read_setting netbird_enrollment_management_url
+	assert_output "http://192.168.1.10:33073"
+}
+
+@test "prepare_agent_sandcat_mount keeps the destination directory inode" {
+	echo '{"keep":"yes"}' > "$PROJECT_DIR/.sandcat/settings.json"
+	local dest="$BATS_TEST_TMPDIR/agent-sandcat"
+	mkdir -p "$dest"
+	local before
+	# GNU stat uses -c; BSD stat (macOS) uses -f. Both print the inode with %i.
+	before=$(stat -c '%i' "$dest" 2>/dev/null || stat -f '%i' "$dest")
+	run prepare_agent_sandcat_mount "$PROJECT_DIR/.sandcat" "$dest"
+	assert_success
+	assert_equal "$(stat -c '%i' "$dest" 2>/dev/null || stat -f '%i' "$dest")" "$before"
+	run yq -r '.keep' "$dest/settings.json"
+	assert_output "yes"
+}
+
+@test "prepare_agent_sandcat_mount drops symlinks instead of editing their targets" {
+	echo '{"netbird_api_token":"secret","keep":"yes"}' > "$BATS_TEST_TMPDIR/outside.json"
+	ln -s "$BATS_TEST_TMPDIR/outside.json" "$PROJECT_DIR/.sandcat/settings.json"
+	local dest="$BATS_TEST_TMPDIR/agent-sandcat"
+	run prepare_agent_sandcat_mount "$PROJECT_DIR/.sandcat" "$dest"
+	assert_success
+	[[ ! -e "$dest/settings.json" ]]
+	run yq -r '.netbird_api_token' "$BATS_TEST_TMPDIR/outside.json"
+	assert_output "secret"
+}
+
+@test "agent_sandcat_dest differs for paths that collapse under slash replacement" {
+	local a b
+	a=$(agent_sandcat_dest "/home/u/a_b")
+	b=$(agent_sandcat_dest "/home/u/a/b")
+	[[ "$a" != "$b" ]]
 }
 
 @test "export_netbird_compose_env exports enrollment key from user settings" {
@@ -228,11 +270,11 @@ path_without_yq() {
 @test "netbird_read_setting uses SANDCAT_PROJECT_ROOT instead of PWD" {
 	local other="$BATS_TEST_TMPDIR/other-project"
 	mkdir -p "$other/.sandcat" "$HOME/.config/sandcat"
-	echo '{"netbird_management_url": "https://pwd.example.com"}' > "$PROJECT_DIR/.sandcat/settings.json"
-	echo '{"netbird_management_url": "https://path.example.com"}' > "$other/.sandcat/settings.json"
+	echo '{"example_key": "from-pwd"}' > "$PROJECT_DIR/.sandcat/settings.json"
+	echo '{"example_key": "from-root"}' > "$other/.sandcat/settings.json"
 	echo '{}' > "$HOME/.config/sandcat/settings.json"
 
 	cd "$PROJECT_DIR"
-	SANDCAT_PROJECT_ROOT="$other" run netbird_read_setting netbird_management_url
-	assert_output "https://path.example.com"
+	SANDCAT_PROJECT_ROOT="$other" run netbird_read_setting example_key
+	assert_output "from-root"
 }

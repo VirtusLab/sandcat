@@ -29,12 +29,26 @@ teardown() {
 @test "proxy shows URL in web mode" {
 	stub docker \
 		"compose -f $COMPOSE_FILE config --format json : echo '{\"services\":{\"mitmproxy\":{\"ports\":[\"8081\"]}}}'" \
-		"compose -f $COMPOSE_FILE port mitmproxy 8081 : echo 0.0.0.0:12345"
+		"compose -f $COMPOSE_FILE port mitmproxy 8081 : echo 0.0.0.0:12345" \
+		"compose -f $COMPOSE_FILE exec -T mitmproxy cat /home/mitmproxy/.mitmproxy/web_password : exit 1"
 
 	cd "$BATS_TEST_TMPDIR"
 	run proxy
 	assert_success
 	assert_output --partial "http://0.0.0.0:12345"
+	assert_output --partial "password: mitmproxy"
+}
+
+@test "proxy prints the generated mitmweb password" {
+	stub docker \
+		"compose -f $COMPOSE_FILE config --format json : echo '{\"services\":{\"mitmproxy\":{\"ports\":[\"8081\"]}}}'" \
+		"compose -f $COMPOSE_FILE port mitmproxy 8081 : echo 0.0.0.0:12345" \
+		"compose -f $COMPOSE_FILE exec -T mitmproxy cat /home/mitmproxy/.mitmproxy/web_password : echo s3cret"
+
+	cd "$BATS_TEST_TMPDIR"
+	run proxy
+	assert_success
+	assert_output --partial "password: s3cret"
 }
 
 @test "proxy fails when not running in web mode" {

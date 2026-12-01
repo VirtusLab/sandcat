@@ -95,6 +95,16 @@ teardown() {
 	assert_output "1"
 }
 
+@test "patch_dnsmasq_from_netbird_volume merges again when the config lost its NetBird block" {
+	printf 'host-record=peer.netbird.selfhosted,100.64.0.5\n' > "$NETBIRD_PEERS_CONF"
+	patch_dnsmasq_from_netbird_volume "$DNSMASQ_CONF"
+	printf '# rewritten by write_dnsmasq_conf\nserver=1.1.1.1\n' > "$DNSMASQ_CONF"
+	patch_dnsmasq_from_netbird_volume "$DNSMASQ_CONF"
+
+	run grep -c "host-record=peer.netbird.selfhosted,100.64.0.5" "$DNSMASQ_CONF"
+	assert_output "1"
+}
+
 @test "patch_dnsmasq_from_netbird_volume skips lines that are not dnsmasq directives" {
 	printf 'host-record=peer.netbird.selfhosted,100.64.0.5\nsome-random-line\n# comment\n' > "$NETBIRD_PEERS_CONF"
 
@@ -160,13 +170,10 @@ teardown() {
 	patch_dnsmasq_from_netbird_volume "$DNSMASQ_CONF"
 	local before
 	before=$(cat "$DNSMASQ_CONF")
-	printf '# existing config\nserver=1.1.1.1\n' > "$DNSMASQ_CONF"
 
 	patch_dnsmasq_from_netbird_volume "$DNSMASQ_CONF"
 
-	assert_equal "$(cat "$DNSMASQ_CONF")" "# existing config
-server=1.1.1.1"
-	[[ "$before" != "$(cat "$DNSMASQ_CONF")" ]]
+	assert_equal "$(cat "$DNSMASQ_CONF")" "$before"
 }
 
 @test "restart_dnsmasq does not start a second process if the old one is still listening" {

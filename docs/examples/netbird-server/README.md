@@ -8,6 +8,10 @@ This layout matches NetBird's
 [getting-started.sh](https://docs.netbird.io/selfhosted/selfhosted-quickstart#installation-script)
 exposed-ports mode, tuned for localhost.
 
+This example is for a trusted lab only. The compose file publishes the
+management API on every interface as plain HTTP, so a setup key or PAT sent
+to it crosses the LAN unencrypted. Do not expose it beyond your own machine.
+
 For a VM with a public domain, prefer the official installer instead of this
 compose file:
 

@@ -224,13 +224,14 @@ patch_dnsmasq_from_netbird_volume() {
     local recorded_mtime=0
     [[ -f "$peers_stamp" ]] && recorded_mtime=$(tr -d '[:space:]' <"$peers_stamp" 2>/dev/null || echo 0)
 
+    local begin="# BEGIN SANDCAT-NETBIRD-DNS"
     # Unchanged source: skip the merge. The 5s supervisor would otherwise
-    # rewrite dnsmasq.conf on every tick.
-    if [[ -f "$peers_stamp" && "$peers_mtime" == "$recorded_mtime" ]]; then
+    # rewrite dnsmasq.conf on every tick. A restart that rewrites the config
+    # drops the block and keeps the stamp, so a missing marker must not skip.
+    if [[ -f "$peers_stamp" && "$peers_mtime" == "$recorded_mtime" ]] \
+        && grep -qF "$begin" "$conf" 2>/dev/null; then
         return 0
     fi
-
-    local begin="# BEGIN SANDCAT-NETBIRD-DNS"
     local end="# END SANDCAT-NETBIRD-DNS"
     local records tmp line prefix existing
     records=$(mktemp)

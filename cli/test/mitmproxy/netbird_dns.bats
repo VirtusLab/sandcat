@@ -268,6 +268,8 @@ case "\$*" in
 esac
 exit 0
 EOF
+	# unstub runs every program left in the mock bin. The function no longer
+	# calls ip; this stub only has to exit 0 so teardown is quiet.
 	cat >"$BATS_TEST_TMPDIR/bin/ip" <<'EOF'
 #!/bin/sh
 exit 0
@@ -278,5 +280,7 @@ EOF
 	run grep -F 'INPUT -i wt0 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT' "$log"
 	assert_success
 	run grep -F 'INPUT -i wt0 -j DROP' "$log"
+	assert_success
+	run grep -F 'FORWARD -i wt0 -j DROP' "$log"
 	assert_success
 }

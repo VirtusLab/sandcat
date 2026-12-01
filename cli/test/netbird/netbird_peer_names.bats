@@ -15,6 +15,20 @@ teardown() {
 	unstub_all
 }
 
+@test "netbird_ensure_peer_name_settings replaces a symlink instead of writing through it" {
+	echo '{"keep":"yes"}' >"$BATS_TEST_TMPDIR/outside.json"
+	ln -s "$BATS_TEST_TMPDIR/outside.json" "$SETTINGS"
+	netbird_ensure_peer_name_settings "$SETTINGS" "myapp-sandbox"
+
+	[[ ! -L "$SETTINGS" ]]
+	run yq -r '.netbird_peer_name_proxy' "$SETTINGS"
+	assert_output "myapp-sandbox-proxy"
+	run yq -r '.keep' "$BATS_TEST_TMPDIR/outside.json"
+	assert_output "yes"
+	run yq -e '.netbird_peer_name_proxy' "$BATS_TEST_TMPDIR/outside.json"
+	assert_failure
+}
+
 @test "netbird_ensure_peer_name_settings writes proxy default when key absent" {
 	echo '{}' >"$SETTINGS"
 	netbird_ensure_peer_name_settings "$SETTINGS" "myapp-sandbox"

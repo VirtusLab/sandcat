@@ -125,15 +125,19 @@ assert_no_include_conflicts() {
 		"$PROJECT_DIR/.devcontainer/sandcat/compose-proxy.yml"
 }
 
-@test "init --stacks scala declares cache volumes on compose-agent.yml" {
+@test "init --stacks scala declares cache volumes on compose-agent.override.yml" {
 	stub settings "$PROJECT_DIR/.sandcat/settings.json claude vscode : :"
 
 	run init --agent claude --ide vscode --name test --path "$PROJECT_DIR" \
 		--stacks scala --proxy web --features "" --secret-provider none
 	assert_success
 
+	# Shared caches are user-facing mounts, so they land on the override.
+	# The constant agent file and compose-all.yml stay free of them.
 	yq -e '.volumes["sandcat-cache-sbt-boot"].external == true' \
-		"$PROJECT_DIR/.devcontainer/sandcat/compose-agent.yml"
+		"$PROJECT_DIR/.devcontainer/compose-agent.override.yml"
+	run yq -r '.volumes // {} | keys[]' "$PROJECT_DIR/.devcontainer/sandcat/compose-agent.yml"
+	refute_output --partial "sandcat-cache-"
 	run yq -r '.volumes // {} | keys[]' "$PROJECT_DIR/.devcontainer/compose-all.yml"
 	refute_output --partial "sandcat-cache-"
 }

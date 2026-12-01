@@ -501,6 +501,7 @@ init() {
 				.netbird_api_token = (.netbird_api_token // "") |
 				.netbird_management_url = (.netbird_management_url // "")
 			' "$user_settings"
+			netbird_clear_enrollment_management_url "$user_settings"
 		fi
 
 		if [[ "$netbird_management_url_provided" == "true" ]]; then
