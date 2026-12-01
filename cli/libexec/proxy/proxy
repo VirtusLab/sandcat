@@ -32,7 +32,15 @@ proxy() {
 			echo "Proxy is not running. Start it first with: sandcat run or sandcat compose up -d" | error
 			return 1
 		fi
-		echo "mitmweb UI: http://$url (password: mitmproxy)" | info
+		local password="mitmproxy"
+		local generated=""
+		generated=$(docker compose -f "$compose_file" exec -T mitmproxy \
+			cat /home/mitmproxy/.mitmproxy/web_password 2>/dev/null || true)
+		generated=${generated//$'\n'/}
+		if [[ -n "$generated" ]]; then
+			password=$generated
+		fi
+		echo "mitmweb UI: http://$url (password: $password)" | info
 	fi
 }
 

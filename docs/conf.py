@@ -74,6 +74,9 @@ exclude_patterns = [
     "**/site-packages/**",
     "**/node_modules/**",
     "_templates",
+    "examples/**",
+    "superpowers/**",
+    "project/netbird-review-handoff.md",
     "requirements.txt",
     "README.md",
 ]

@@ -351,6 +351,11 @@ teardown() {
 	run yq -e '.services.agent.volumes[] | select(. == "mitmproxy-config:/mitmproxy-config:ro")' \
 		"$SCT_TEMPLATEDIR/devcontainer/sandcat/compose-agent.yml"
 	[ "$status" -ne 0 ]
+
+	# compose-all.yml must stay free of services.agent.
+	run yq -e '.services | has("agent")' \
+		"$SCT_TEMPLATEDIR/devcontainer/compose-all.yml"
+	assert_failure
 }
 
 # --------------------------------------------------- upstream CA bundles
