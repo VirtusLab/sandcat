@@ -114,6 +114,23 @@ teardown() {
 	yq -e '.network[] | select(.host == "*.claude.com")' "$settings"
 }
 
+@test "create_user_settings for codex includes API and ChatGPT login network rules" {
+	stub git \
+		"config --global user.name : echo ''" \
+		"config --global user.email : echo ''"
+
+	create_user_settings codex
+
+	local settings="$HOME/.config/sandcat/settings.json"
+	yq -e '.network[] | select(.host == "api.openai.com" and .action == "allow")' "$settings"
+	yq -e '.network[] | select(.host == "auth.openai.com" and .action == "allow")' "$settings"
+	yq -e '.network[] | select(.host == "chatgpt.com" and .action == "allow")' "$settings"
+
+	# The API key is only ever substituted for the API host, not the login hosts.
+	run yq -o json -I 0 '.secrets.OPENAI_API_KEY.hosts' "$settings"
+	assert_output '["api.openai.com"]'
+}
+
 @test "create_user_settings for cursor includes cursor network rules" {
 	stub git \
 		"config --global user.name : echo ''" \
@@ -126,6 +143,42 @@ teardown() {
 	yq -e '.network[] | select(.host == "*.cursor.com")' "$settings"
 	yq -e '.cursor.cli.network.useHttp1ForAgent == true' "$settings"
 	yq -e '.cursor.cli.version == 1' "$settings"
+}
+
+@test "create_user_settings creates files readable only by their owner" {
+	stub git \
+		"config --global user.name : echo ''" \
+		"config --global user.email : echo ''"
+
+	create_user_settings
+
+	run file_mode "$HOME/.config/sandcat/settings.json"
+	assert_output "600"
+
+	run file_mode "$HOME/.config/sandcat"
+	assert_output "700"
+}
+
+@test "create_user_settings warns instead of failing when the mode cannot be changed" {
+	mkdir -p "$HOME/.config/sandcat"
+	echo '{}' > "$HOME/.config/sandcat/settings.json"
+	stub chmod "600 $HOME/.config/sandcat/settings.json : exit 1"
+
+	run create_user_settings
+
+	assert_success
+	assert_output --partial "Could not restrict"
+}
+
+@test "create_user_settings tightens an existing world-readable settings file" {
+	mkdir -p "$HOME/.config/sandcat"
+	echo '{"secrets":{"ANTHROPIC_API_KEY":{"value":"real"}}}' > "$HOME/.config/sandcat/settings.json"
+	chmod 644 "$HOME/.config/sandcat/settings.json"
+
+	create_user_settings
+
+	run file_mode "$HOME/.config/sandcat/settings.json"
+	assert_output "600"
 }
 
 @test "create_user_settings skips when file already exists" {
@@ -184,4 +237,25 @@ EOF
 
 	local settings="$HOME/.config/sandcat/settings.json"
 	yq -e '.cursor.cli.network.useHttp1ForAgent == false' "$settings"
+}
+
+@test "ensure_codex_user_settings_defaults is idempotent and keeps user network rules" {
+	mkdir -p "$HOME/.config/sandcat"
+	cat > "$HOME/.config/sandcat/settings.json" <<'EOF'
+{
+  "network": [
+    {"action": "deny", "host": "chatgpt.com", "method": "DELETE"},
+    {"action": "allow", "host": "github.com"},
+    {"action": "allow", "host": "chatgpt.com"}
+  ]
+}
+EOF
+
+	ensure_codex_user_settings_defaults
+	ensure_codex_user_settings_defaults
+
+	# User rules keep their order ahead of the seeded ones; nothing is duplicated.
+	local settings="$HOME/.config/sandcat/settings.json"
+	run yq -o json -I 0 '.network | map(.action + " " + .host + " " + (.method // ""))' "$settings"
+	assert_output '["deny chatgpt.com DELETE","allow github.com ","allow chatgpt.com ","allow api.openai.com ","allow auth.openai.com "]'
 }

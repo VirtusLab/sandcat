@@ -24,11 +24,14 @@ Java/Scala cache mounts (all under `/home/vscode/` in the container):
 
 Each is a Docker named volume with a stable host-wide name
 (`sandcat-cache-maven`, `sandcat-cache-coursier`, …) declared as
-`external: true` in the included `sandcat/compose-agent.yml`. Multiple sandcat
+`external: true` in the generated `compose-agent.override.yml`. Multiple sandcat
 compose projects reference the same physical volume, and `sandcat compose down -v`
-on one project will **not** wipe caches other projects rely on. `sandcat run`,
-`sandcat compose`, and Dev Containers `initializeCommand` create them lazily via
-`docker volume create` (idempotent), so no manual setup is required.
+on one project will **not** wipe caches other projects rely on. The `sandcat run`
+wrapper creates them lazily via `docker volume create` (idempotent), so no
+manual setup is required. The generated `devcontainer.json` also creates them
+on the host via `initializeCommand`
+(`sandcat/scripts/prepare-agent-sandcat-mount.sh`), so an IDE's "Reopen in
+Container" works without running `sandcat` first.
 
 Only `/home/vscode/.m2/repository/` is shared, not the whole `.m2/` — user
 config like `settings.xml` stays per-project inside `agent-home`. Same pattern
@@ -49,7 +52,7 @@ Or set the env var before init (equivalent to the feature flag):
 SANDCAT_MOUNT_SHARED_CACHE=false sandcat init ...
 ```
 
-With shared cache disabled, the mount lines stay in `compose-all.yml` as
+With shared cache disabled, the mount lines stay in `compose-agent.override.yml` as
 comments — you can flip individual ones back on by uncommenting.
 
 **Trade-offs to be aware of:**

@@ -232,17 +232,13 @@ apply_inline_placeholders() {
 }
 
 # Adds stack-contributed environment variables (e.g. uv's TLS config for the
-# python stack) to services.agent.environment in sandcat/compose-agent.yml.
+# python stack) to services.agent.environment in compose-agent.override.yml.
 # Args:
-#   $1 - Path to compose-all.yml (agent file is resolved beside it)
+#   $1 - Path to compose-agent.override.yml
 #   $@ - Stack names (remaining args)
 customize_compose_stack_environment() {
 	local compose_file=$1
 	shift
-
-	local agent_compose
-	agent_compose="$(dirname "$compose_file")/sandcat/compose-agent.yml"
-	[[ -f "$agent_compose" ]] || agent_compose="$compose_file"
 
 	local entries="" stack env
 	for stack in "$@"; do
@@ -250,17 +246,17 @@ customize_compose_stack_environment() {
 		[[ -n "$env" ]] && entries="${entries}${env}"$'\n'
 	done
 
-	merge_compose_agent_environment "$agent_compose" "$entries"
+	merge_compose_agent_environment "$compose_file" "$entries"
 }
 
 # Merges KEY=value environment entries into services.agent.environment in
-# the compose file that declares the agent service. Appends to any entries
-# already present (rather than overwriting) so agent- and stack-contributed
-# variables coexist regardless of call order. Building the array structurally
-# avoids fragile line-counting. No-op when passed no entries — compose
+# compose-agent.override.yml. Appends to any entries already present (rather
+# than overwriting) so agent- and stack-contributed variables coexist
+# regardless of call order. Building the array structurally avoids fragile
+# line-counting in the compose file. No-op when passed no entries — compose
 # rejects `environment: {}`.
 # Args:
-#   $1 - Path to the compose file that declares services.agent
+#   $1 - Path to compose-agent.override.yml
 #   $2 - Newline-separated "KEY=value" entries (empty lines ignored)
 merge_compose_agent_environment() {
 	local compose_file=$1
@@ -329,9 +325,7 @@ customize_agent_templates() {
 		"__AGENT_EXTENSION__" "$extension_replacement" \
 		"__AGENT_SETTINGS__"  "$settings_block"
 
-	local agent_compose="$devcontainer_dir/sandcat/compose-agent.yml"
-	[[ -f "$agent_compose" ]] || agent_compose="$devcontainer_dir/compose-all.yml"
-	merge_compose_agent_environment "$agent_compose" "$environment_entries"
+	merge_compose_agent_environment "$devcontainer_dir/compose-agent.override.yml" "$environment_entries"
 
 	apply_template_placeholders \
 		"$devcontainer_dir/Dockerfile.app" \

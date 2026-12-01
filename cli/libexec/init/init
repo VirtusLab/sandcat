@@ -19,6 +19,8 @@ source "$SCT_LIBDIR/agents.bash"
 source "$SCT_LIBDIR/gitignore.bash"
 # shellcheck source=../../lib/netbird.bash
 source "$SCT_LIBDIR/netbird.bash"
+# shellcheck source=../../lib/fileperms.bash
+source "$SCT_LIBDIR/fileperms.bash"
 
 # Returns the user settings template path for a selected agent.
 # Args:
@@ -33,7 +35,9 @@ user_settings_template_path() {
 	echo "$template"
 }
 
-# Creates ~/.config/sandcat/settings.json if it doesn't already exist.
+# Creates ~/.config/sandcat/settings.json if it doesn't already exist, and
+# restricts it to the owner either way — users paste API keys into it, and
+# under the default umask it would otherwise be world-readable.
 # Derives git identity from the host's git config.
 # Args:
 #   $1 - Agent name (optional, defaults to claude)
@@ -44,11 +48,14 @@ create_user_settings() {
 	local user_settings="$user_settings_dir/settings.json"
 
 	if [[ -f "$user_settings" ]]; then
+		restrict_to_owner "$user_settings"
 		return
 	fi
 
-	mkdir -p "$user_settings_dir"
-	cp "$(user_settings_template_path "$agent")" "$user_settings"
+	# -m applies to the last component only, and only when mkdir creates it,
+	# so an existing ~/.config/sandcat keeps the mode the user chose for it.
+	mkdir -p -m 700 "$user_settings_dir"
+	install -m 600 "$(user_settings_template_path "$agent")" "$user_settings"
 
 	# Derive git identity from host config
 	local git_name git_email
@@ -172,7 +179,14 @@ ensure_codex_user_settings_defaults() {
 			| unique
 		) |
 		.network = (.network // []) |
-		.network = (.network + [{"action": "allow", "host": "api.openai.com"}] | unique_by(.host + (.method // "") + .action))
+		.network = (
+			.network + [
+				{"action": "allow", "host": "api.openai.com"},
+				{"action": "allow", "host": "auth.openai.com"},
+				{"action": "allow", "host": "chatgpt.com"}
+			]
+			| unique_by(.host + (.method // "") + .action)
+		)
 	' "$user_settings"
 }
 
@@ -387,12 +401,10 @@ init() {
 	#   tui             → mitmproxy console instead of web UI
 	#   no-shared-cache → disable shared JVM dependency cache volumes
 	#   no-gitignore    → skip appending the Sandcat block to .gitignore
-	#   no-rtk          → skip installing the rtk shell hook
 	#   strict-network  → project settings get stack network presets instead
 	#                     of the allow-all-GET wildcard (default deny beyond
 	#                     the presets and the user-settings layer)
 	local gitignore_enabled=${SANDCAT_GITIGNORE:-true}
-	local rtk_enabled=${SANDCAT_RTK:-true}
 	local strict_network=${SANDCAT_STRICT_NETWORK:-false}
 	if [[ "$features_provided" != "true" ]]; then
 		init_prompted=true
@@ -400,7 +412,6 @@ init() {
 			"tui (mitmproxy console instead of web UI)"
 			"no-shared-cache (per-project dep cache instead of shared)"
 			"no-gitignore (do not append Sandcat block to .gitignore)"
-			"no-rtk (do not install rtk shell hook)"
 			"strict-network (stack presets instead of allow-all-GET wildcard)"
 		)
 		local selected_features
@@ -413,7 +424,6 @@ init() {
 					tui) proxy_mode="tui" ;;
 					no-shared-cache) export SANDCAT_MOUNT_SHARED_CACHE="false" ;;
 					no-gitignore) gitignore_enabled=false ;;
-					no-rtk) rtk_enabled=false ;;
 					strict-network) strict_network=true ;;
 				esac
 			done
@@ -426,13 +436,12 @@ init() {
 					tui) proxy_mode="tui" ;;
 					no-shared-cache) export SANDCAT_MOUNT_SHARED_CACHE="false" ;;
 					no-gitignore) gitignore_enabled=false ;;
-					no-rtk) rtk_enabled=false ;;
 					strict-network) strict_network=true ;;
 					1password)
 						echo "Use --secret-provider 1password instead of --features 1password" | error
 						return 1
 						;;
-					*) echo "Unknown feature: $f (expected: tui, no-shared-cache, no-gitignore, no-rtk, strict-network)" | error; return 1 ;;
+					*) echo "Unknown feature: $f (expected: tui, no-shared-cache, no-gitignore, strict-network)" | error; return 1 ;;
 				esac
 			done
 		fi
@@ -561,7 +570,6 @@ init() {
 		--proxy "$proxy_mode"
 		--secret-provider "$secret_provider"
 	)
-	export SANDCAT_RTK="$rtk_enabled"
 	if [[ -n "$netbird_management_url" ]]; then
 		devcontainer_args+=(--netbird-management-url "$netbird_management_url")
 	fi
@@ -611,11 +619,6 @@ init() {
 	echo "  User settings:    ~/.config/sandcat/settings.json (git identity, API keys)" | info
 	echo "  Devcontainer:     .devcontainer/" | info
 	echo "  Gitignore:        $gitignore_status" | info
-	if [[ "$rtk_enabled" == "true" ]]; then
-		echo "  RTK:              installed (disable with --features no-rtk)" | info
-	else
-		echo "  RTK:              disabled" | info
-	fi
 	if [[ "$strict_network" == "true" ]]; then
 		local preset_summary="${stacks_resolved:-none}"
 		echo "  Network:          strict — stack presets: ${preset_summary// /, } (edit .sandcat/settings.json to allow more)" | info

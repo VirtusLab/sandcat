@@ -48,6 +48,7 @@ _create_cache_volumes() {
 	local f name seen=$'\n'
 	for f in \
 		"$root/.devcontainer/compose-all.yml" \
+		"$root/.devcontainer/compose-agent.override.yml" \
 		"$root/.devcontainer/sandcat/compose-agent.yml"
 	do
 		[[ -f "$f" ]] || continue

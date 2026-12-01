@@ -34,7 +34,7 @@ Options:
   does not create or start a management server; see
   [`docs/examples/netbird-server/`](../docs/examples/netbird-server/).
 - `--1password` - Deprecated alias for `--secret-provider 1password`
-- `--features` - Comma-separated optional non-provider features: `tui` (proxy console mode; prefer `--proxy tui`), `no-gitignore` (skip appending the `# Sandcat` block to the project's `.gitignore`; equivalent to `SANDCAT_GITIGNORE=false`), `no-rtk` (skip RTK installation; equivalent to `SANDCAT_RTK=false`), `strict-network` (project settings get network presets for the selected stacks instead of the allow-all-GET wildcard; equivalent to `SANDCAT_STRICT_NETWORK=true`)
+- `--features` - Comma-separated optional non-provider features: `tui` (proxy console mode; prefer `--proxy tui`), `no-gitignore` (skip appending the `# Sandcat` block to the project's `.gitignore`; equivalent to `SANDCAT_GITIGNORE=false`), `strict-network` (project settings get network presets for the selected stacks instead of the allow-all-GET wildcard; equivalent to `SANDCAT_STRICT_NETWORK=true`)
 - `--name` - Project name for Docker Compose (default: derived from directory name)
 - `--path` - Project directory (default: current directory)
 
@@ -134,7 +134,7 @@ Generated projects reference the pinned version from the CLI-side constant, so p
 #### `sandcat init devcontainer`
 
 Sets up a devcontainer configuration for an agent. Copies devcontainer template files and customizes the
-compose-all.yml.
+compose files.
 
 Options:
 - `--settings-file` - Path to the settings file (relative to project directory)
@@ -192,7 +192,7 @@ Subcommands:
 
 ### `sandcat edit compose`
 
-Opens the Docker Compose file in your editor. If you save changes and containers are running, it will restart containers by default to apply the changes.
+Opens the user-editable compose file, `.devcontainer/compose-agent.override.yml`, in your editor (`compose-all.yml` in projects generated before it existed). If you save changes and containers are running, it will restart containers by default to apply the changes.
 
 Options:
 - `--no-restart` — Do not automatically restart containers after changes. When set (or when `SANDCAT_NO_RESTART=true`), a warning is shown instead with instructions to run `sandcat compose up -d` manually.
@@ -378,7 +378,7 @@ These override defaults during compose file generation. Optional volumes default
 except provider config mounts, which default to `true` for the selected agent.
 
 Per-folder mounts are **not** separate init flags — tune individual paths by
-editing `.devcontainer/compose-all.yml` after init. See the main
+editing `.devcontainer/compose-agent.override.yml` after init. See the main
 [README section on customizing optional volume mounts](../README.md#customizing-optional-volume-mounts).
 
 - `SANDCAT_MOUNT_CLAUDE_CONFIG` - `true` to mount host `~/.claude` config (Claude agent only)

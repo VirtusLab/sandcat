@@ -27,97 +27,64 @@ source "$SCT_LIBDIR/agents.bash"
 #     dependency-cache volumes (Maven, Coursier, Gradle, Ivy, sbt).
 #     Set to "false" to keep caches per-project inside agent-home.
 # Args:
-#   $1 - Path to the settings file to mount, relative to the Docker Compose file directory
-#   $2 - Path to the Docker Compose file to modify
-#   $3 - The agent name (e.g., "claude")
-#   $4 - The IDE name (e.g., "vscode", "jetbrains", "none") (optional)
-#   $5 - The project name (used to construct workspace paths) (required)
-#   $6 - Space-separated resolved stack names (used to pick shared caches;
+#   $1 - Path to the agent override compose file (compose-agent.override.yml)
+#   $2 - The agent name (e.g., "claude")
+#   $3 - The IDE name (e.g., "vscode", "jetbrains", "none") (optional)
+#   $4 - The project name (used to construct workspace paths) (required)
+#   $5 - Space-separated resolved stack names (used to pick shared caches;
 #        empty is fine — no caches added)
 #
 customize_compose_file() {
-	local settings_file=$1
-	local compose_file=$2
-	local agent=$3
-	local ide=${4:-none}
-	local project_name=$5
-	local stacks=${6:-}
+	local compose_file=$1
+	local agent=$2
+	local ide=${3:-none}
+	local project_name=$4
+	local stacks=${5:-}
 
 	require yq
-
-	local compose_dir
-	compose_dir=$(dirname "$compose_file")
-
-	verify_relative_path "$compose_dir" "$settings_file"
 
 	if [[ $ide == "jetbrains" ]]
 	then
 		: "${SANDCAT_MOUNT_IDEA_READONLY:=true}"
 	fi
 
-	# Agent is declared by the included sandcat/compose-agent.yml. Declaring
-	# it again in compose-all.yml makes Compose reject the project
-	# ("conflicts with imported resource") — include copies resources into
-	# the model, it never merges them (same rule as mitmproxy below). Write
-	# user-facing agent mounts into the included file and re-base relative
-	# paths one level deeper (sandcat/ → project root needs ../..).
-	local agent_compose="$compose_dir/sandcat/compose-agent.yml"
-	local agent_target="$compose_file"
-	local project_rel=".."
-	if [[ -f "$agent_compose" ]]
-	then
-		agent_target="$agent_compose"
-		project_rel="../.."
-	fi
-
-	set_workspace "$agent_target" "$project_name" "$project_rel"
-
-	# mitmproxy is declared by the included sandcat/compose-proxy.yml, so the
-	# mount has to go there. Declaring the service here as well makes Compose
-	# reject the project ("conflicts with imported resource") — include copies
-	# resources into the model, it never merges them. The extra ".." re-bases
-	# the path on the included file's own directory, which is how Compose
-	# resolves relative paths inside it.
-	local proxy_compose="$compose_dir/sandcat/compose-proxy.yml"
-	if [[ -f "$proxy_compose" ]]
-	then
-		add_settings_volume "$proxy_compose" "../$settings_file"
-	fi
+	# User-facing agent mounts go in compose-agent.override.yml (the file
+	# passed in). The constant agent service stays in sandcat/compose-agent.yml.
+	# Settings for mitmproxy are added by the caller via add_settings_volume
+	# on compose-proxy.yml. Relative paths in the override resolve from
+	# .devcontainer/, so the default project_rel of ".." is correct.
+	set_workspace "$compose_file" "$project_name"
 
 	case "$agent" in
 		claude)
-			add_claude_config_volumes "$agent_target" "${SANDCAT_MOUNT_CLAUDE_CONFIG:=true}"
+			add_claude_config_volumes "$compose_file" "${SANDCAT_MOUNT_CLAUDE_CONFIG:=true}"
 			;;
 		codex)
-			add_codex_config_volumes "$agent_target" "${SANDCAT_MOUNT_CODEX_CONFIG:=true}"
+			add_codex_config_volumes "$compose_file" "${SANDCAT_MOUNT_CODEX_CONFIG:=true}"
 			;;
 		copilot)
-			add_copilot_config_volumes "$agent_target" "${SANDCAT_MOUNT_COPILOT_CONFIG:=true}"
+			add_copilot_config_volumes "$compose_file" "${SANDCAT_MOUNT_COPILOT_CONFIG:=true}"
 			;;
 		cursor)
-			add_cursor_config_volumes "$agent_target" "${SANDCAT_MOUNT_CURSOR_CONFIG:=true}" "$project_name"
+			add_cursor_config_volumes "$compose_file" "${SANDCAT_MOUNT_CURSOR_CONFIG:=true}" "$project_name"
 			;;
 	esac
 
-	add_git_readonly_volume "$agent_target" "${SANDCAT_MOUNT_GIT_READONLY:=false}" "$project_rel"
-	add_idea_readonly_volume "$agent_target" "${SANDCAT_MOUNT_IDEA_READONLY:-false}" "$project_rel"
+	add_git_readonly_volume "$compose_file" "${SANDCAT_MOUNT_GIT_READONLY:=false}"
+	add_idea_readonly_volume "$compose_file" "${SANDCAT_MOUNT_IDEA_READONLY:-false}"
 
 	local -a stacks_arr=()
 	if [[ -n "$stacks" ]]; then
 		read -ra stacks_arr <<< "$stacks"
 	fi
-	add_shared_cache_volumes "$agent_target" "${SANDCAT_MOUNT_SHARED_CACHE:=true}" "${stacks_arr[@]+"${stacks_arr[@]}"}"
+	add_shared_cache_volumes "$compose_file" "${SANDCAT_MOUNT_SHARED_CACHE:=true}" "${stacks_arr[@]+"${stacks_arr[@]}"}"
 
 	if [[ $ide == "jetbrains" ]]
 	then
-		add_jetbrains_capabilities "$agent_target"
+		add_jetbrains_capabilities "$compose_file"
 	fi
 
-	strip_entry_blank_lines "$agent_target"
-	if [[ -f "$proxy_compose" ]]
-	then
-		strip_entry_blank_lines "$proxy_compose"
-	fi
+	strip_entry_blank_lines "$compose_file"
 }
 
 # Removes blank lines between volume entries/comments.
@@ -226,12 +193,14 @@ set_project_name() {
 
 # Adds settings volume mount to the proxy service.
 # Args:
-#   $1 - Path to the Docker Compose file
+#   $1 - Path to the Docker Compose file (compose-proxy.yml)
 #   $2 - Path to the settings file (relative to compose file)
 add_settings_volume() {
 	require yq
 	local compose_file=$1
 	local settings_file=$2
+
+	verify_relative_path "$(dirname "$compose_file")" "$settings_file"
 
 	local settings_dir
 	settings_dir=$(dirname "$settings_file")
@@ -382,7 +351,7 @@ add_codex_config_volumes() {
 
 	# shellcheck disable=SC2016
 	add_volume_entries "$compose_file" "$active" \
-		'${HOME}/.codex/AGENTS.md:/home/vscode/.codex-host/AGENTS.md:ro' 'Host Codex config (optional) — copied into writable ~/.codex/AGENTS.md by app-user-init.sh so rtk can patch it' \
+		'${HOME}/.codex/AGENTS.md:/home/vscode/.codex/AGENTS.md:ro' 'Host Codex config (optional)' \
 		'${HOME}/.codex/skills:/home/vscode/.codex/skills:ro' '' \
 		'${HOME}/.codex/commands:/home/vscode/.codex/commands:ro' ''
 }

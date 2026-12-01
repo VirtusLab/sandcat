@@ -26,11 +26,18 @@ teardown() {
 	assert_success
 }
 
+@test "customize_devbox builds from the pinned agent base image" {
+	customize_devbox "$DEVCONTAINER_DIR"
+
+	run grep -xF "FROM ghcr.io/virtuslab/sandcat-agent-base:$SCT_AGENT_BASE_VERSION" "$DEVCONTAINER_DIR/Dockerfile.app"
+	assert_success
+	run grep -c '__AGENT_BASE_IMAGE__' "$DEVCONTAINER_DIR/Dockerfile.app"
+	assert_output "0"
+}
+
 @test "customize_devbox expands the install block" {
 	customize_devbox "$DEVCONTAINER_DIR"
 
-	run grep 'get.jetify.com/devbox' "$DEVCONTAINER_DIR/Dockerfile.app"
-	assert_success
 	run grep 'devbox global install' "$DEVCONTAINER_DIR/Dockerfile.app"
 	assert_success
 	run grep '/etc/profile.d/sandcat-devbox.sh' "$DEVCONTAINER_DIR/Dockerfile.app"
@@ -64,12 +71,12 @@ teardown() {
 	assert_output "0"
 }
 
-@test "Dockerfile.app template installs rsync (needed by home snapshot sync)" {
+@test "agent base image installs rsync (needed by home snapshot sync)" {
 	# app-init.sh uses rsync to refresh the image-side /home/vscode
 	# snapshot into the agent-home volume; without it the sync silently
 	# fails and users need `down -v` after every rebuild.
 	run grep -E 'apt-get install .* rsync' \
-		"$DEVCONTAINER_DIR/Dockerfile.app"
+		"$SCT_ROOT/../images/agent-base/Dockerfile"
 	assert_success
 }
 
@@ -83,6 +90,9 @@ teardown() {
 	run grep 'cp -a /home/vscode/.local/share/devbox /opt/sandcat/snapshots/devbox' \
 		"$DEVCONTAINER_DIR/Dockerfile.app"
 	assert_success
+	run grep 'cp -a /home/vscode/.local/state/nix /opt/sandcat/snapshots/nix-state' \
+		"$DEVCONTAINER_DIR/Dockerfile.app"
+	assert_success
 	run grep 'cp /home/vscode/.bashrc /opt/sandcat/snapshots/bashrc' \
 		"$DEVCONTAINER_DIR/Dockerfile.app"
 	assert_success
@@ -93,6 +103,11 @@ teardown() {
 	run grep '/opt/sandcat/snapshots/hash' \
 		"$DEVCONTAINER_DIR/Dockerfile.app"
 	assert_success
+	# Hashing the profiles' store paths (not devbox.json) re-syncs after a
+	# base image update that leaves devbox.json unchanged.
+	run grep 'store_paths=$(readlink -e /home/vscode/.nix-profile' \
+		"$DEVCONTAINER_DIR/Dockerfile.app"
+	assert_success
 }
 
 @test "app-init.sh syncs the image snapshot into the volume" {
@@ -101,6 +116,8 @@ teardown() {
 	assert_success
 	# --delete on devbox so removed packages don't leave dangling symlinks.
 	run grep -E 'rsync -a --delete .*SNAPSHOT_DIR/devbox/' "$APP_INIT"
+	assert_success
+	run grep -E 'rsync -a --delete .*SNAPSHOT_DIR/nix-state/' "$APP_INIT"
 	assert_success
 	# No --delete on sandcat so app-user-init's runtime cacerts survive.
 	run grep -E 'rsync -a "\$SNAPSHOT_DIR/sandcat/"' "$APP_INIT"

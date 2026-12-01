@@ -106,6 +106,8 @@ _shared_cache_volume_names_from_file() {
 
 # Prints Compose include paths from a compose file (one relative path per
 # line). Avoids yq for the same PATH reason as volume-name scraping.
+# Nested `path:` lists (compose-agent.override.yml) are not matched here;
+# callers also scan that file by its known name.
 #
 # Args:
 #   $1 - Path to a compose YAML file
@@ -117,42 +119,44 @@ _compose_include_paths_from_file() {
 		|| true
 }
 
-# Ensures every external volume referenced by the compose file exists on
-# the host — otherwise `docker compose up` fails with "external volume
-# not found". Docker's `volume create` is idempotent, so we can call it
-# unconditionally on every sandcat run.
+# Ensures every external sandcat-cache-* volume referenced by the compose
+# files exists on the host — otherwise `docker compose up` fails with
+# "external volume not found". Docker's `volume create` is idempotent, so
+# we can call it unconditionally on every sandcat run.
 #
 # Scoped to sandcat-cache-* names (the shared JVM dependency caches
 # declared by add_shared_cache_volumes). We deliberately don't touch
 # other external volumes users might add by hand.
 #
-# Follows Compose `include:` paths and always scans sandcat/compose-agent.yml
-# when present. After the agent-service split, cache volumes live there,
-# not in compose-all.yml — callers still pass compose-all.yml
-# (find_compose_file).
+# Follows simple Compose `include:` paths and, for each file passed, also
+# scans sandcat/compose-agent.yml and compose-agent.override.yml beside it.
+# Cache volume keys live in the override after #134. Callers still pass
+# compose-all.yml (find_compose_file) plus the override path.
 #
 # Args:
-#   $1 - Path to the compose file
+#   $@ - Paths to the compose files declaring the volumes; missing files
+#        are skipped
 ensure_shared_cache_volumes() {
-	local compose_file=$1
-
 	command -v docker &>/dev/null || return 0
-	[[ -f "$compose_file" ]] || return 0
 
-	local compose_dir names include_path included
-	compose_dir=$(dirname "$compose_file")
-	names=$(_shared_cache_volume_names_from_file "$compose_file")
-	while IFS= read -r include_path; do
-		[[ -n "$include_path" ]] || continue
-		names+=$'\n'
-		names+=$(_shared_cache_volume_names_from_file "$compose_dir/$include_path")
-	done < <(_compose_include_paths_from_file "$compose_file")
+	local names="" compose_file compose_dir include_path included
+	for compose_file in "$@"; do
+		[[ -f "$compose_file" ]] || continue
+		names+=$(_shared_cache_volume_names_from_file "$compose_file")$'\n'
+		compose_dir=$(dirname "$compose_file")
+		while IFS= read -r include_path; do
+			[[ -n "$include_path" ]] || continue
+			names+=$(_shared_cache_volume_names_from_file "$compose_dir/$include_path")$'\n'
+		done < <(_compose_include_paths_from_file "$compose_file")
 
-	included="$compose_dir/sandcat/compose-agent.yml"
-	if [[ -f "$included" ]]; then
-		names+=$'\n'
-		names+=$(_shared_cache_volume_names_from_file "$included")
-	fi
+		for included in \
+			"$compose_dir/sandcat/compose-agent.yml" \
+			"$compose_dir/compose-agent.override.yml"
+		do
+			[[ -f "$included" ]] || continue
+			names+=$(_shared_cache_volume_names_from_file "$included")$'\n'
+		done
+	done
 
 	[[ -n "$names" ]] || return 0
 

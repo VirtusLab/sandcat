@@ -6,3 +6,4 @@ __pycache__/
 .worktrees/
 docs/examples/proxy-peer/.env
 docs/examples/netbird-server/config.local.yaml
+images/agent-base/devbox.json

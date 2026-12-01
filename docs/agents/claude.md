@@ -1,9 +1,9 @@
 # Claude Code
 
 Claude Code is sandcat's default agent (`--agent claude`, or simply omit the
-flag). The sections below cover authentication, the host paths sandcat mounts
-for it, and its RTK hook; everything generic — network policy, secret
-mechanics, stacks — works the same for every agent.
+flag). The sections below cover authentication and the host paths sandcat
+mounts for it; everything generic — network policy, secret mechanics,
+stacks — works the same for every agent.
 
 ## Authentication
 
@@ -13,10 +13,12 @@ Claude Code supports two authentication methods inside the container:
   entrypoint detects the key and seeds `~/.claude.json` with
   `{"hasCompletedOnboarding": true}` so Claude Code uses it without interactive
   setup.
-- **Subscription (browser login)** — omit `ANTHROPIC_API_KEY` from
-  `settings.json`. On first run Claude Code will display a URL and a code. Open
-  the URL in a browser on your host machine, enter the code, and authenticate
-  there — the container itself cannot open a browser.
+- **Subscription (browser login)** — leave `ANTHROPIC_API_KEY` empty or omit
+  it from `settings.json`. On first run Claude Code will display a URL and a
+  code. Open the URL in a browser on your host machine, enter the code, and
+  authenticate there — the container itself cannot open a browser. The login
+  token is stored in the container; see
+  [Subscription logins](../configuration/secrets.md#subscription-logins).
 
 **Autonomous mode.** The bundled `devcontainer.json` enables
 `claudeCode.allowDangerouslySkipPermissions` and sets
@@ -29,7 +31,7 @@ interactive approval. See [Secure & Dangerous Claude Code + VS Code
 Setup](https://warski.org/blog/secure-dangerous-claude-code-vs-code-setup/) for
 background on this approach.
 
-**Host customizations.** The example `compose-all.yml` bind-mounts
+**Host customizations.** The generated `compose-agent.override.yml` bind-mounts
 `~/.claude/CLAUDE.md`, `~/.claude/agents`, and `~/.claude/commands` from the
 host (read-only) so your personal instructions, custom agents, and slash
 commands are available inside the container. Remove any mount whose source does
@@ -78,17 +80,6 @@ Use one of these instead:
 Project-local configuration (`.claude/` in the repo) and the isolation
 semantics of these mounts are described in
 [Customizing optional volume mounts](../configuration/volume-mounts.md).
-
-## RTK hook
-
-Works out of the box, zero configuration. `sandcat init` generates an
-`app-user-init.sh` block that runs `rtk init -g --hook-only --auto-patch`
-on the first container start; the hook lands in the sandbox's
-`~/.claude/settings.json` (inside the `agent-home` volume, not
-bind-mounted). Subsequent starts are idempotent no-ops.
-
-See [RTK — LLM token compression](rtk.md) for what RTK does and how to opt
-out.
 
 ## Convenience alias
 
