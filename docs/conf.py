@@ -76,6 +76,7 @@ exclude_patterns = [
     "_templates",
     "examples/**",
     "superpowers/**",
+    "project/netbird-review-handoff.md",
     "requirements.txt",
     "README.md",
 ]

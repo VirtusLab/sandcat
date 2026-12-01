@@ -44,33 +44,30 @@ teardown() {
 	printf '{}\n' >"$NETBIRD_STATE_ROOT/default.json"
 	export NB_API_TOKEN="tok"
 	stub netbird "status --json : echo '{\"status\":\"NeedsLogin\"}'"
-	stub curl \
-		"-sf --max-time 10 -H * http://mgmt.test:33073/api/peers : echo '[{\"id\":\"abc\",\"name\":\"myapp-sandbox-proxy\"}]'" \
-		"-sf --max-time 10 -H * -X DELETE http://mgmt.test:33073/api/peers/abc : :"
 
 	run netbird_replace_same_name_peer_if_needed
 
 	assert_success
-	assert_output --partial "replace"
+	assert_output --partial "no saved peer id"
+	refute_output --partial "replace"
 }
 
-@test "missing local state replaces an existing peer" {
+@test "missing local state does not delete an existing peer" {
 	export NB_API_TOKEN="tok"
-	stub curl \
-		"-sf --max-time 10 -H * http://mgmt.test:33073/api/peers : echo '[{\"id\":\"abc\",\"name\":\"myapp-sandbox-proxy\"}]'" \
-		"-sf --max-time 10 -H * -X DELETE http://mgmt.test:33073/api/peers/abc : :"
 
 	run netbird_replace_same_name_peer_if_needed
 
 	assert_success
-	assert_output --partial "replace"
+	assert_output --partial "no saved peer id"
+	refute_output --partial "replace"
 }
 
 @test "replacement skips when the API token is missing" {
 	run netbird_replace_same_name_peer_if_needed
 
 	assert_success
-	assert_output --partial "skipping same-name peer check"
+	assert_output --partial "no saved peer id"
+	refute_output --partial "replace"
 }
 
 @test "netbird_mgmt_delete_peer_by_name deletes matched peer by id" {
@@ -84,15 +81,14 @@ teardown() {
 	assert_success
 }
 
-@test "replacement fails when multiple management peers match the name" {
+@test "replacement does not query management when several peers share the name" {
 	export NB_API_TOKEN="tok"
-	stub curl \
-		"-sf --max-time 10 -H * http://mgmt.test:33073/api/peers : echo '[{\"id\":\"abc\",\"name\":\"myapp-sandbox-proxy\"},{\"id\":\"def\",\"hostname\":\"MYAPP-SANDBOX-PROXY\"}]'"
 
 	run netbird_replace_same_name_peer_if_needed
 
-	assert_failure
-	assert_output --partial "multiple management peers"
+	assert_success
+	assert_output --partial "no saved peer id"
+	refute_output --partial "replace"
 }
 
 @test "peer lookup matches name hostname and dns_label case-insensitively" {
@@ -202,8 +198,6 @@ teardown() {
 	export NB_API_TOKEN="op://Vault/x/credential"
 	export NB_SETUP_KEY="setup-literal"
 	stub timeout "60 op read op://Vault/x/credential : echo tok"
-	stub curl \
-		"-sf --max-time 10 -H * http://mgmt.test:33073/api/peers : echo '[]'"
 	netbird_prepare_enroll_credentials
 	run netbird_replace_same_name_peer_if_needed
 	assert_success
@@ -240,7 +234,8 @@ teardown() {
 	printf '%s\n' '{"netbird_api_token":{}}' >"$NETBIRD_SETTINGS_PATH"
 	run netbird_replace_same_name_peer_if_needed
 	assert_success
-	assert_output --partial "skipping same-name peer check"
+	assert_output --partial "no saved peer id"
+	refute_output --partial "replace"
 }
 
 @test "mitmproxy-init aborts start_netbird when same-name replace fails" {
@@ -365,26 +360,14 @@ teardown() {
 	assert_output '{"scheme":"https","host":"api.netbird.io","key":"keep-me"}'
 }
 
-@test "replacement fails when the management GET fails" {
+@test "replacement does not delete when the management API is unreachable" {
 	export NB_API_TOKEN="tok"
-	stub curl \
-		"-sf --max-time 10 -H * http://mgmt.test:33073/api/peers : exit 22"
 
 	run netbird_replace_same_name_peer_if_needed
 
-	assert_failure
-}
-
-@test "replacement fails when the management DELETE fails" {
-	export NB_API_TOKEN="tok"
-	stub curl \
-		"-sf --max-time 10 -H * http://mgmt.test:33073/api/peers : echo '[{\"id\":\"abc\",\"name\":\"myapp-sandbox-proxy\"}]'" \
-		"-sf --max-time 10 -H * -X DELETE http://mgmt.test:33073/api/peers/abc : exit 22"
-
-	run netbird_replace_same_name_peer_if_needed
-
-	assert_failure
-	assert_output --partial "replace"
+	assert_success
+	assert_output --partial "no saved peer id"
+	refute_output --partial "replace"
 }
 
 @test "prepare profile refreshes an existing object URL from NB_MANAGEMENT_URL" {

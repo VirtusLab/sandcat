@@ -22,8 +22,9 @@
 #                           Must NOT be 51820: that port belongs to mitmproxy's
 #                           userspace WireGuard server that wg-client dials.
 #   NETBIRD_DNS_DOMAIN    - NetBird mesh DNS domain (default: netbird.selfhosted)
-#   NETBIRD_DNS_CONF_PATH - Volume path where peer DNS records are published for
-#                           wg-client dnsmasq (default: /home/mitmproxy/.mitmproxy/netbird-peers.conf)
+#   NETBIRD_DNS_CONF_PATH - Volume path of a legacy dnsmasq peers file. Mesh
+#                           lookups are not published there; wg-client forwards
+#                           them to mitmproxy. An older file is truncated.
 
 set -euo pipefail
 
@@ -34,9 +35,10 @@ NETBIRD_IFACE="${NETBIRD_IFACE:-wt0}"
 # mitmweb/mitmdump fails with "Failed to bind UDP socket to 0.0.0.0:51820".
 NETBIRD_WG_PORT="${NETBIRD_WG_PORT:-51821}"
 NETBIRD_DNS_DOMAIN="${NETBIRD_DNS_DOMAIN:-netbird.selfhosted}"
-# Path in the mitmproxy-config volume where peer DNS records are published.
-# wg-client reads this file and appends the records to its dnsmasq config so
-# that NetBird FQDNs (e.g. myproject-proxy-peer.netbird.selfhosted) resolve for agents.
+# Legacy peers file on the mitmproxy-config volume. wg-client still merges it
+# into dnsmasq. Mesh names must not be answered here, or dns_request rules
+# never see the lookup. publish_netbird_dns truncates a file left by an
+# older image.
 NETBIRD_DNS_CONF_PATH="${NETBIRD_DNS_CONF_PATH:-/home/mitmproxy/.mitmproxy/netbird-peers.conf}"
 NETBIRD_PEER_LOG_PREFIX="${NETBIRD_PEER_LOG_PREFIX:-mitmproxy}"
 NETBIRD_PEER_LIFECYCLE_PATH="${NETBIRD_PEER_LIFECYCLE_PATH:-/usr/local/lib/netbird-peer-lifecycle.sh}"
@@ -47,95 +49,17 @@ MITMPROXY_WEB_PASSWORD_FILE="${MITMPROXY_WEB_PASSWORD_FILE:-$MITMPROXY_HOME/web_
 # shellcheck source=/usr/local/lib/netbird-peer-lifecycle.sh
 source "$NETBIRD_PEER_LIFECYCLE_PATH"
 
-# True when $1 is a DNS-safe FQDN under $NETBIRD_DNS_DOMAIN (suffix match).
-# Rejects substring matches (evil.<domain>.attacker) and names with '/'.
-netbird_dns_fqdn_allowed() {
-    local fqdn=$1
-    [[ "$fqdn" =~ ^[A-Za-z0-9._-]+$ ]] || return 1
-    [[ "$fqdn" == "$NETBIRD_DNS_DOMAIN" || "$fqdn" == *".$NETBIRD_DNS_DOMAIN" ]]
-}
-
-# Write dnsmasq-compatible address= records for all connected NetBird peers
-# to $NETBIRD_DNS_CONF_PATH in the mitmproxy-config shared volume. wg-client
-# reads this file via patch_dnsmasq_from_netbird_volume() so that NetBird
-# FQDNs resolve inside agent containers without wg-client running NetBird.
-#
-# Also writes a `server=/<domain>/<ns_ip>` forward line when the management
-# server has published a nameserver group (NetBird >= 0.28 with DNS enabled in
-# the dashboard), enabling full wildcard resolution under the mesh domain.
-# `local=/<domain>/` is omitted when forwarding: it cancels `server=/`.
+# Drop dnsmasq answers for the mesh zone. wg-client forwards the lookup to
+# mitmproxy, where dns_request rules can allow or refuse it. A file left by
+# an older image is truncated so the next merge removes host-record=,
+# address=, local=, and server=/ lines.
 publish_netbird_dns() {
-    command -v jq >/dev/null 2>&1 || return 0
-    local status_json
-    status_json=$(netbird status --json 2>/dev/null) || return 0
-    [[ -n "$status_json" ]] || return 0
-
-    local tmp_file peer_records have_server=false
-    tmp_file=$(mktemp)
-    peer_records=$(mktemp)
-
-    # Nameserver forward line (best-effort; skipped when 0 nameservers configured).
-    local ns_ip
-    ns_ip=$(printf '%s' "$status_json" | jq -r '
-        first(
-            (.dnsServers // .nameservers // .dns // [])[]
-            | select(.domains != null and (.domains | length) > 0)
-            | (.servers // .ips // [.ip // empty] // [])[]
-            | select(type == "string" and length > 0)
-            | split(":")[0]
-        ) // empty
-    ' 2>/dev/null) || true
-    if [[ -n "$ns_ip" ]] && [[ "$ns_ip" =~ ^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ || ( "$ns_ip" =~ ^[0-9a-fA-F:]+$ && "$ns_ip" == *:* ) ]]; then
-        printf 'server=/%s/%s\n' "$NETBIRD_DNS_DOMAIN" "$ns_ip" >> "$tmp_file"
-        have_server=true
+    if [[ ! -s "$NETBIRD_DNS_CONF_PATH" ]]; then
+        return 0
     fi
-
-    # Per-peer address= records.
-    # NetBird >= 0.28 renamed the peer address field from `ip` to `netbirdIp`
-    # in `netbird status --json`. Accept either so DNS publishing keeps working
-    # across client versions; strip a trailing /prefix if present.
-    while IFS=$'\t' read -r fqdn ip; do
-        [[ -n "$fqdn" && -n "$ip" ]] || continue
-        netbird_dns_fqdn_allowed "$fqdn" || continue
-        [[ "$ip" =~ ^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]] || continue
-        # host-record= gives an exact FQDN mapping; address= also covers subdomains.
-        printf 'host-record=%s,%s\n' "$fqdn" "$ip" >> "$peer_records"
-        printf 'address=/%s/%s\n' "$fqdn" "$ip" >> "$peer_records"
-        # Alias without auto-generated four-octet IP suffix
-        # (myproject-proxy-100-64-0-5.netbird.selfhosted → myproject-proxy).
-        local hostname="${fqdn%.${NETBIRD_DNS_DOMAIN}}"
-        if [[ "$hostname" =~ ^(.+)-[0-9]{1,3}-[0-9]{1,3}-[0-9]{1,3}-[0-9]{1,3}$ ]]; then
-            local alias_fqdn="${BASH_REMATCH[1]}.${NETBIRD_DNS_DOMAIN}"
-            if netbird_dns_fqdn_allowed "$alias_fqdn"; then
-                printf 'host-record=%s,%s\n' "$alias_fqdn" "$ip" >> "$peer_records"
-                printf 'address=/%s/%s\n' "$alias_fqdn" "$ip" >> "$peer_records"
-            fi
-        fi
-    done < <(printf '%s' "$status_json" | jq -r '
-        (.peers.details // [])[]
-        | . as $p
-        | ($p.netbirdIp // $p.ip // empty | tostring | split("/")[0]) as $ip
-        | select($p.fqdn != null and ($p.fqdn | tostring | length) > 0 and ($ip | test("^[0-9.]+$|^[0-9a-fA-F:]+$")))
-        | [$p.fqdn, $ip] | @tsv
-    ' 2>/dev/null)
-
-    if [[ -s "$peer_records" ]]; then
-        if [[ "$have_server" != true ]]; then
-            printf 'local=/%s/\n' "$NETBIRD_DNS_DOMAIN" >> "$tmp_file"
-        fi
-        cat "$peer_records" >> "$tmp_file"
-    fi
-    rm -f "$peer_records"
-
-    # Atomically replace, including an empty file so vanished peers truncate.
-    if [[ -s "$tmp_file" || -e "$NETBIRD_DNS_CONF_PATH" ]]; then
-        if ! diff -q "$tmp_file" "$NETBIRD_DNS_CONF_PATH" >/dev/null 2>&1; then
-            cp "$tmp_file" "${NETBIRD_DNS_CONF_PATH}.tmp"
-            mv "${NETBIRD_DNS_CONF_PATH}.tmp" "$NETBIRD_DNS_CONF_PATH"
-            echo "[mitmproxy] Published NetBird DNS records to volume." >&2
-        fi
-    fi
-    rm -f "$tmp_file"
+    : > "${NETBIRD_DNS_CONF_PATH}.tmp"
+    mv "${NETBIRD_DNS_CONF_PATH}.tmp" "$NETBIRD_DNS_CONF_PATH"
+    echo "[mitmproxy] Cleared NetBird dnsmasq records; ${NETBIRD_DNS_DOMAIN} lookups go through mitmproxy." >&2
 }
 
 # Periodically publish NetBird peer DNS records to the shared volume.
@@ -274,6 +198,8 @@ main() {
     # Stay PID 1 so SIGTERM can run netbird down. Enrollment stays in the
     # background so NetBird cannot stall mitmweb / wg-client.
     clear_mitmproxy_health_sentinels
+    # Before wg-client's healthcheck can pass and merge a leftover peers file.
+    publish_netbird_dns
     install_upstream_ca_bundles || exit 1
     publish_mitmproxy_ca_loop
 

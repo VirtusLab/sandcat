@@ -21,10 +21,28 @@ teardown() {
 	unstub_all
 }
 
-@test "publish_netbird_dns writes address= records from netbirdIp (NetBird >= 0.28)" {
-	# Real NetBird status --json shape: peers.details[].netbirdIp (0.28+), not .ip.
+_install_netbird_status() {
+	mkdir -p "$BATS_TEST_TMPDIR/bin"
+	cat >"$BATS_TEST_TMPDIR/bin/netbird" <<EOF
+#!/bin/sh
+cat "$STATUS_JSON"
+EOF
+	chmod +x "$BATS_TEST_TMPDIR/bin/netbird"
+	export PATH="$BATS_TEST_TMPDIR/bin:$PATH"
+}
+
+@test "publish_netbird_dns does not give dnsmasq mesh answers" {
+	# Connected peers and a zone nameserver used to become host-record=,
+	# address=, local=, and server= lines. dnsmasq then answered the zone
+	# itself, so mitmproxy dns_request rules never saw the lookup.
 	cat >"$STATUS_JSON" <<'JSON'
 {
+  "dnsServers": [
+	{
+	  "domains": ["netbird.selfhosted"],
+	  "servers": ["100.64.0.1:53"]
+	}
+  ],
   "peers": {
 	"total": 1,
 	"connected": 1,
@@ -38,179 +56,30 @@ teardown() {
   }
 }
 JSON
-	stub netbird "status --json : cat '$STATUS_JSON'"
+	_install_netbird_status
 
 	publish_netbird_dns
 
-	run cat "$NETBIRD_DNS_CONF_PATH"
-	assert_success
-	assert_output --partial "local=/netbird.selfhosted/"
-	assert_output --partial "host-record=test-proxy-peer.netbird.selfhosted,100.79.176.190"
-	assert_output --partial "address=/test-proxy-peer.netbird.selfhosted/100.79.176.190"
+	if [[ -f "$NETBIRD_DNS_CONF_PATH" ]]; then
+		run grep -E '^(host-record|address|local|server)=' "$NETBIRD_DNS_CONF_PATH"
+		assert_failure
+	fi
 }
 
-@test "publish_netbird_dns still accepts legacy peers.details[].ip" {
-	cat >"$STATUS_JSON" <<'JSON'
-{
-  "peers": {
-	"details": [
-	  {
-		"fqdn": "test-proxy-peer.netbird.selfhosted",
-		"ip": "100.64.0.5"
-	  }
-	]
-  }
-}
-JSON
-	stub netbird "status --json : cat '$STATUS_JSON'"
+@test "publish_netbird_dns clears previously published mesh answers" {
+	printf '%s\n' \
+		'local=/netbird.selfhosted/' \
+		'host-record=peer.netbird.selfhosted,100.64.0.5' \
+		'address=/peer.netbird.selfhosted/100.64.0.5' \
+		'server=/netbird.selfhosted/100.64.0.1' \
+		>"$NETBIRD_DNS_CONF_PATH"
+	printf '%s\n' '{"peers":{"details":[{"fqdn":"peer.netbird.selfhosted","netbirdIp":"100.64.0.5"}]}}' \
+		>"$STATUS_JSON"
+	_install_netbird_status
 
 	publish_netbird_dns
 
-	run cat "$NETBIRD_DNS_CONF_PATH"
-	assert_success
-	assert_output --partial "address=/test-proxy-peer.netbird.selfhosted/100.64.0.5"
-}
-
-@test "publish_netbird_dns strips CIDR suffix from netbirdIp" {
-	cat >"$STATUS_JSON" <<'JSON'
-{
-  "peers": {
-	"details": [
-	  {
-		"fqdn": "test-proxy-peer.netbird.selfhosted",
-		"netbirdIp": "100.79.176.190/16"
-	  }
-	]
-  }
-}
-JSON
-	stub netbird "status --json : cat '$STATUS_JSON'"
-
-	publish_netbird_dns
-
-	run cat "$NETBIRD_DNS_CONF_PATH"
-	assert_success
-	assert_output --partial "address=/test-proxy-peer.netbird.selfhosted/100.79.176.190"
-	run grep -F '100.79.176.190/16' "$NETBIRD_DNS_CONF_PATH"
-	assert_failure
-}
-
-@test "publish_netbird_dns truncates stale records when no peers remain" {
-	cat >"$STATUS_JSON" <<'JSON'
-{
-  "peers": {
-	"details": [
-	  {
-		"fqdn": "test-proxy-peer.netbird.selfhosted",
-		"status": "Connected"
-	  }
-	]
-  }
-}
-JSON
-	printf 'address=/stale.netbird.selfhosted/100.64.0.1\n' >"$NETBIRD_DNS_CONF_PATH"
-	stub netbird "status --json : cat '$STATUS_JSON'"
-
-	publish_netbird_dns
-
-	[[ -f "$NETBIRD_DNS_CONF_PATH" ]]
-	run grep -F 'stale.netbird.selfhosted' "$NETBIRD_DNS_CONF_PATH"
-	assert_failure
-}
-
-@test "publish_netbird_dns rejects a substring domain match" {
-	cat >"$STATUS_JSON" <<'JSON'
-{
-  "peers": {
-	"details": [
-	  {
-		"fqdn": "evil.netbird.selfhosted.attacker.example",
-		"netbirdIp": "100.64.0.9"
-	  }
-	]
-  }
-}
-JSON
-	stub netbird "status --json : cat '$STATUS_JSON'"
-
-	publish_netbird_dns
-
-	[[ ! -s "$NETBIRD_DNS_CONF_PATH" ]]
-}
-
-@test "publish_netbird_dns rejects an FQDN with a slash" {
-	cat >"$STATUS_JSON" <<'JSON'
-{
-  "peers": {
-	"details": [
-	  {
-		"fqdn": "foo/bar.netbird.selfhosted",
-		"netbirdIp": "100.64.0.9"
-	  }
-	]
-  }
-}
-JSON
-	stub netbird "status --json : cat '$STATUS_JSON'"
-
-	publish_netbird_dns
-
-	[[ ! -s "$NETBIRD_DNS_CONF_PATH" ]]
-}
-
-@test "publish_netbird_dns strips a four-octet IP suffix alias" {
-	cat >"$STATUS_JSON" <<'JSON'
-{
-  "peers": {
-	"details": [
-	  {
-		"fqdn": "myapp-proxy-100-64-0-5.netbird.selfhosted",
-		"netbirdIp": "100.64.0.5"
-	  }
-	]
-  }
-}
-JSON
-	stub netbird "status --json : cat '$STATUS_JSON'"
-
-	publish_netbird_dns
-
-	run cat "$NETBIRD_DNS_CONF_PATH"
-	assert_success
-	assert_output --partial "host-record=myapp-proxy.netbird.selfhosted,100.64.0.5"
-	assert_output --partial "host-record=myapp-proxy-100-64-0-5.netbird.selfhosted,100.64.0.5"
-	run grep -F 'host-record=myapp-proxy-100-64.netbird.selfhosted' "$NETBIRD_DNS_CONF_PATH"
-	assert_failure
-}
-
-@test "publish_netbird_dns does not emit local= when forwarding to a nameserver" {
-	cat >"$STATUS_JSON" <<'JSON'
-{
-  "dnsServers": [
-	{
-	  "domains": ["netbird.selfhosted"],
-	  "servers": ["100.64.0.1:53"]
-	}
-  ],
-  "peers": {
-	"details": [
-	  {
-		"fqdn": "test-proxy-peer.netbird.selfhosted",
-		"netbirdIp": "100.64.0.5"
-	  }
-	]
-  }
-}
-JSON
-	stub netbird "status --json : cat '$STATUS_JSON'"
-
-	publish_netbird_dns
-
-	run cat "$NETBIRD_DNS_CONF_PATH"
-	assert_success
-	assert_output --partial "server=/netbird.selfhosted/100.64.0.1"
-	assert_output --partial "address=/test-proxy-peer.netbird.selfhosted/100.64.0.5"
-	run grep -F 'local=/netbird.selfhosted/' "$NETBIRD_DNS_CONF_PATH"
+	run grep -E '^(host-record|address|local|server)=' "$NETBIRD_DNS_CONF_PATH"
 	assert_failure
 }
 

@@ -297,28 +297,17 @@ netbird_mgmt_delete_peer_by_name() {
 
 netbird_replace_same_name_peer_if_needed() {
 	local peer_name="${NB_PEER_NAME:?NB_PEER_NAME is required}"
-	local peer_id
 
 	if netbird_local_state_present; then
 		netbird_peer_log "local state present — will reconnect as '${peer_name}'"
 		return 0
 	fi
 
-	# Without a PAT we cannot query management; skip replace and let netbird up
-	# enroll fresh. FQDN may get an IP suffix but enrollment is not blocked.
-	if ! netbird_resolve_api_token >/dev/null 2>&1; then
-		netbird_peer_log "no API token — skipping same-name peer check; will enroll fresh"
-		return 0
-	fi
-
-	peer_id=$(netbird_mgmt_find_peer_id_by_name "$peer_name") || return 1
-	if [[ -z "$peer_id" ]]; then
-		netbird_peer_log "no existing management peer named '${peer_name}' — will enroll fresh"
-		return 0
-	fi
-
-	netbird_peer_log "replace existing management peer '${peer_name}' (id=${peer_id}) before enroll"
-	netbird_mgmt_delete_peer_by_id "$peer_id"
+	# This volume has no saved peer id. Deleting the account peer whose
+	# name, hostname, or dns_label matches would remove another checkout's
+	# live peer. Enroll a new peer instead.
+	netbird_peer_log "no saved peer id — skipping same-name delete; will enroll fresh as '${peer_name}'"
+	return 0
 }
 
 netbird_set_dns_label() {

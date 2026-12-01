@@ -134,15 +134,14 @@ write_resolv_conf() {
     } > "$resolv_conf"
 }
 
-# Merge NetBird peer DNS records published by mitmproxy-init.sh into the
-# dnsmasq config and restart dnsmasq so the running process picks them up.
+# Merge $NETBIRD_PEERS_CONF into the dnsmasq config and restart dnsmasq so
+# the running process picks it up.
 #
-# mitmproxy-init.sh writes dnsmasq-compatible local=, host-record=, address=,
-# and server= lines to $NETBIRD_PEERS_CONF in the shared mitmproxy-config
-# volume whenever peer state changes. This function replaces the marked
-# NetBird block (and any legacy unmarked records for the same names) so a
-# new mesh IP is not appended behind a stale one. SIGHUP is not enough:
-# dnsmasq often keeps serving stale data after address=/host-record= changes.
+# mitmproxy-init.sh no longer publishes mesh answers. host-record=, address=,
+# local=, and server=/<zone>/ would make dnsmasq answer the mesh zone itself,
+# so a dns_request rule would never see the lookup. An empty peers file
+# clears a block left by an older image. SIGHUP is not enough: dnsmasq often
+# keeps serving stale data after address=/host-record= changes.
 #
 # Idempotent and safe to call repeatedly. Returns 0 if the source file does
 # not exist yet (NetBird disabled or mitmproxy still enrolling).
