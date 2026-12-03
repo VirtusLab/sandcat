@@ -32,6 +32,13 @@ fi
 cp "$CA_CERT" /usr/local/share/ca-certificates/mitmproxy.crt
 update-ca-certificates
 
+# cursor-agent's Node is built with OPENSSLDIR=/etc/ssl and, when
+# SSL_CERT_FILE is unset, opens /etc/ssl/cert.pem for --use-system-ca.
+# Debian does not create that path; it ships the bundle one directory down.
+# Publish the same bundle there so getCACertificates("system") includes the
+# mitmproxy CA. cursor-agent then pins that list into its TLS context.
+ln -sfn /etc/ssl/certs/ca-certificates.crt /etc/ssl/cert.pem
+
 # Node.js ignores the system trust store and bundles its own CA certs.
 # Point it at the mitmproxy CA so TLS verification works for Node-based
 # tools (e.g. Anthropic SDK).

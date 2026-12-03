@@ -7,9 +7,11 @@ Cursor CLI support is available via `sandcat init --agent cursor`.
 Cursor CLI support is available via `sandcat init --agent cursor`.
 
 - The current template uses temporary compatibility defaults for auth/network:
-  - **Auth passthrough via placeholder substitution.** The container sees only
-    `SANDCAT_PLACEHOLDER_CURSOR_API_KEY`; the real `CURSOR_API_KEY` is injected
-    by the mitmproxy addon only for allowed Cursor hosts.
+  - **Auth via the environment.** Grok Build reads `CURSOR_API_KEY` and sends
+    that value on hosts whose TLS Sandcat cannot decrypt. The cursor addon
+    writes the real key into `sandcat.env`, so the key is present in the agent
+    container. Other secrets stay placeholders and are substituted only for
+    allowed hosts.
   - **HTTP/1 compatibility bootstrap.** On startup, Sandcat forces
     `.network.useHttp1ForAgent = true` in Cursor CLI config to avoid known
     proxy/TLS instability with HTTP/2 streaming through mitmproxy.
@@ -31,18 +33,20 @@ Cursor CLI support is available via `sandcat init --agent cursor`.
     gate (binary protobuf bodies are left untouched).
   - **Streaming detection is path-only.** The Cursor addon decides whether a
     request is streaming purely from the request path
-    (`/agent.v1.AgentService/Run*`, `/aiserver.v1.RepositoryService/...`).
+    (`/agent.v1.AgentService/Run*`, `/aiserver.v1.RepositoryService/...`,
+    `/aiserver.v1.InferenceService/...`, `/aiserver.v1.HealthService/Stream*`).
     A client-supplied `content-type: application/connect+proto` header alone
     is **not** sufficient — accepting it would let any request with the right
     header bypass body substitution and the placeholder leak check.
   These defaults are conservative and may be relaxed when Cursor proxy behavior
   is consistently stable across environments.
 - **Authentication:** put the Cursor API key in `secrets.CURSOR_API_KEY` in
-  Sandcat settings (not in `cursor.cli`). The agent container receives only
-  `SANDCAT_PLACEHOLDER_CURSOR_API_KEY` via `sandcat.env`; mitmproxy substitutes
-  the real key on allowed Cursor hosts (see placeholder substitution above).
-  Do not use `agent login` in the sandbox unless you accept that Cursor may
-  store session state under agent-home outside Sandcat's placeholder model.
+  Sandcat settings (not in `cursor.cli`). The cursor addon writes that value
+  into `sandcat.env` as `CURSOR_API_KEY`, because the client sends the
+  environment value on relayed hosts where the proxy cannot substitute a
+  placeholder. The key is present in the agent container. Other secrets in
+  the same file stay placeholders. Do not use `agent login` in the sandbox
+  unless you accept that Cursor may store session state under agent-home.
 - **Cursor CLI settings via Sandcat:** add a `cursor.cli` block to
   `~/.config/sandcat/settings.json` (or project `.sandcat/settings.json`) using
   the same JSON shape as Cursor's global `cli-config.json` (permissions, model,
@@ -75,8 +79,20 @@ Cursor CLI support is available via `sandcat init --agent cursor`.
   `NODE_OPTIONS=--use-openssl-ca` so the bundled Node.js uses the system CA
   store (which includes the mitmproxy CA) instead of its built-in roots.
   When Cursor honors that environment setting, mitmproxy can intercept Cursor
-  API traffic and perform `SANDCAT_PLACEHOLDER_CURSOR_API_KEY` substitution
-  transparently.
+  API traffic on hosts that still accept the proxy certificate.
+  The agent image also publishes the Debian CA bundle at `/etc/ssl/cert.pem`.
+  Bundled Node reads that path for `--use-system-ca` when `SSL_CERT_FILE` is
+  unset. Debian does not create it. Recreate the agent container after
+  rebuilding the image so the link exists before `cursor-agent` starts.
+- **`downloads.cursor.com`, `api2.cursor.sh`, and `*.api5.cursor.sh` are not
+  intercepted.** Those clients close the TLS handshake when they see the
+  mitmproxy CA, before any HTTP request. After the network rules allow the
+  name and DNS has returned its address, Sandcat relays the connection with
+  the real certificate. Relayed TLS is not decrypted, so the proxy cannot
+  replace a placeholder on these hosts. The real `CURSOR_API_KEY` is exported
+  into the agent environment instead. Copy the updated addon into the sandbox,
+  restart mitmproxy, and open a new shell so it sources the updated
+  `sandcat.env`.
 - Provider-specific onboarding/bootstrap logic is intentionally minimal in this
   first iteration and can be extended in project-level Dockerfile/scripts.
 

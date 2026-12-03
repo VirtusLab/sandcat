@@ -12,13 +12,16 @@ The base implements all behavior that is identical across agents:
 
 Agent variants override a small set of hook methods to customise behaviour:
 
-  - ``_on_settings_merged(merged)``         — read agent-specific settings keys.
-  - ``_normalize_secret_value(value)``      — sanitize a resolved secret value.
-  - ``_is_streaming_request(flow) -> bool`` — keep the body opaque if True.
-  - ``_prepare_streaming_request(flow)``    — per-request streaming setup.
-  - ``_normalize_authorization_header(v)``  — sanitize the ``Authorization``
+  - ``_on_settings_merged(merged)``                — read agent-specific settings keys.
+  - ``_normalize_secret_value(value)``             — sanitize a resolved secret value.
+  - ``_is_streaming_request(flow) -> bool``        — keep the body opaque if True.
+  - ``_prepare_streaming_request(flow)``           — per-request streaming setup.
+  - ``_normalize_authorization_header(v)``         — sanitize the ``Authorization``
     header after substitution.
-  - ``_is_textual_content_type(ct) -> bool`` — body substitution gate.
+  - ``_is_textual_content_type(ct) -> bool``       — body substitution gate.
+  - ``_keep_raw_relay(nextlayer) -> bool``         — keep a raw relay the base would deny.
+  - ``_exported_secret_value(name, entry) -> str`` — value written to
+    ``sandcat.env``. Default: the placeholder.
 
 The defaults are tuned to match the simplest "Claude" behaviour (no streaming,
 Basic Auth substitution, body substitution always permitted).
@@ -873,7 +876,8 @@ class SandcatAddon:
         for name, value in self.env.items():
             lines.append(f"export {name}={shlex.quote(value)}")
         for name, entry in self.secrets.items():
-            lines.append(f"export {name}={shlex.quote(entry['placeholder'])}")
+            exported = self._exported_secret_value(name, entry)
+            lines.append(f"export {name}={shlex.quote(exported)}")
         self._atomic_write_text(SANDCAT_ENV_PATH, "\n".join(lines) + "\n")
 
     def _write_cursor_cli_config(self, merged: dict):
@@ -902,6 +906,19 @@ class SandcatAddon:
         os.replace(tmp_path, path)
 
     # ---------------------------------------------------- substitution hooks
+
+    def _keep_raw_relay(self, nextlayer: proxy_layer.NextLayer) -> bool:
+        """Hook: keep a raw relay layer instead of denying it. Default: never."""
+        return False
+
+    def _exported_secret_value(self, name: str, entry: dict) -> str:
+        """Value of ``name`` written into ``sandcat.env``. Default: placeholder.
+
+        A variant overrides this when the client sends the environment value
+        on a connection this proxy cannot decrypt, so a placeholder would be
+        the credential the server sees.
+        """
+        return entry["placeholder"]
 
     def _is_streaming_request(self, flow: http.HTTPFlow) -> bool:
         """Return True for requests whose body must remain opaque (no mutation)."""
@@ -1123,6 +1140,9 @@ class SandcatAddon:
             is_raw = True
 
         if not is_raw:
+            return
+
+        if self._keep_raw_relay(nextlayer):
             return
 
         nextlayer.layer = DenyLayer(nextlayer.context)
