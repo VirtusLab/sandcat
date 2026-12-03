@@ -98,7 +98,12 @@ Rules match on a hostname, and only HTTP/S requests and DNS queries carry one.
 Anything else leaving the container — a plain TCP socket, a UDP datagram, a
 non-HTTP protocol wrapped in TLS or QUIC, an HTTP request upgraded to a
 non-WebSocket protocol — has nothing to match a rule against, so the proxy
-closes the connection instead of relaying it.
+closes the connection instead of relaying it. The Cursor addon makes one
+exception: TLS to `downloads.cursor.com`, `api2.cursor.sh`, and
+`*.api5.cursor.sh` is relayed without inspection after that name has been
+allowed and resolved, because those clients reject the proxy certificate.
+Relayed connections are not decrypted.
+The Cursor addon exports the real `CURSOR_API_KEY` into the agent environment instead of substituting it here.
 
 What you see in the proxy log depends on which of them it was. UDP and QUIC
 give `Network deny (not HTTP or DNS)`; a non-WebSocket upgrade gives `no

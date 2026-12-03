@@ -628,6 +628,47 @@ class TestCursorStreaming:
         )
         assert addon._is_streaming_request(flow) is True
 
+    @pytest.mark.parametrize(
+        ("host", "url"),
+        [
+            (
+                "agentn.global.api5.cursor.sh",
+                "https://agentn.global.api5.cursor.sh/aiserver.v1.InferenceService/Run",
+            ),
+            (
+                "api2.cursor.sh",
+                "https://api2.cursor.sh/aiserver.v1.HealthService/StreamBidi",
+            ),
+            (
+                "api2.cursor.sh",
+                "https://api2.cursor.sh/aiserver.v1.HealthService/StreamSSE",
+            ),
+        ],
+    )
+    def test_grok_connect_paths_stream_without_body_mutation(self, host, url):
+        """Grok Build chat is HTTP/2 Connect on InferenceService/Run.
+
+        Buffering that call makes the client RST_STREAM with INTERNAL_ERROR.
+        The documented HealthService probes are the same stream shape.
+        """
+        addon = self._make_addon()
+        body = b"\x00\x00\x00\x00&"
+        flow = _make_flow(
+            method="POST",
+            host=host,
+            url=url,
+            headers={"content-type": "application/connect+proto"},
+            content=body,
+        )
+        addon.request(flow)
+        assert flow.response is None
+        assert flow.request.stream is True
+        assert flow.request.headers["accept-encoding"] == "identity"
+        assert flow.request.content == body
+        flow.response = types.SimpleNamespace(stream=False)
+        addon.responseheaders(flow)
+        assert flow.response.stream is True
+
     def test_non_cursor_host_not_streaming(self):
         # Even if the path looks Cursor-like, a non-Cursor host should never
         # be classified as streaming.
@@ -1053,6 +1094,182 @@ def test_deny_layer_closes_the_client_without_dialling_the_server():
     assert len(issued) == 1
     assert isinstance(issued[0], _CloseConnection)
     assert issued[0].connection is context.client
+
+
+# ---------------------------------------------------------------------------
+# Cursor clients that reject the mitmproxy CA. Relay that TLS connection
+# once the name has been allowed and resolved, instead of intercepting it.
+# ---------------------------------------------------------------------------
+
+class TestCursorTlsPassthrough:
+    @staticmethod
+    def _addon():
+        addon = CursorAddon()
+        addon.network_rules = [
+            {"action": "allow", "host": "*.cursor.com"},
+            {"action": "allow", "host": "*.cursor.sh"},
+        ]
+        return addon
+
+    def test_ignore_pattern_matches_only_passthrough_hosts(self):
+        pattern = CursorAddon._TLS_PASSTHROUGH_IGNORE
+        allowed = (
+            "downloads.cursor.com",
+            "api2.cursor.sh",
+            "api5.cursor.sh",
+            "agentn.global.api5.cursor.sh",
+        )
+        denied = (
+            "1.2.3.4",
+            "notdownloads.cursor.com",
+            "downloads.cursor.com.evil.test",
+            "notapi2.cursor.sh",
+            "api2.cursor.sh.evil.test",
+            "evilapi5.cursor.sh",
+            "a_b.api5.cursor.sh",
+        )
+        for host in allowed:
+            assert re.search(pattern, f"{host}:443")
+            assert CursorAddon._is_tls_passthrough_host(host) is True
+        for host in denied:
+            assert re.search(pattern, f"{host}:443") is None
+            assert CursorAddon._is_tls_passthrough_host(host) is False
+
+    def test_running_adds_ignore_host_once(self):
+        addon = self._addon()
+        previous = _ctx.options.ignore_hosts
+        _ctx.options.ignore_hosts = ()
+        try:
+            addon.running()
+            addon.running()
+            assert _ctx.options.ignore_hosts == (CursorAddon._TLS_PASSTHROUGH_IGNORE,)
+        finally:
+            _ctx.options.ignore_hosts = previous
+
+    def test_dns_response_records_resolved_addresses(self):
+        addon = self._addon()
+        flow = types.SimpleNamespace(
+            request=types.SimpleNamespace(
+                question=types.SimpleNamespace(name="downloads.cursor.com.")
+            ),
+            response=types.SimpleNamespace(
+                answers=[types.SimpleNamespace(type=1, ipv4_address="203.0.113.9")],
+                additionals=[types.SimpleNamespace(type=28, ipv6_address="2001:db8::9")],
+            ),
+        )
+        addon.dns_response(flow)
+        assert addon._tls_passthrough_ips["downloads.cursor.com"] == {
+            "203.0.113.9",
+            "2001:db8::9",
+        }
+
+    def test_dns_response_records_api_hosts(self):
+        addon = self._addon()
+        flow = types.SimpleNamespace(
+            request=types.SimpleNamespace(
+                question=types.SimpleNamespace(name="agentn.global.api5.cursor.sh.")
+            ),
+            response=types.SimpleNamespace(
+                answers=[types.SimpleNamespace(type=1, ipv4_address="203.0.113.10")],
+                additionals=[],
+            ),
+        )
+        addon.dns_response(flow)
+        assert addon._tls_passthrough_ips["agentn.global.api5.cursor.sh"] == {
+            "203.0.113.10",
+        }
+
+    def test_resolved_download_host_is_relayed(self):
+        addon = self._addon()
+        addon._tls_passthrough_ips["downloads.cursor.com"] = {"203.0.113.9"}
+        addon._layer_chooser.picks = _proxy_layers.TCPLayer
+        nextlayer = _make_next_layer()
+        nextlayer.context.server.address = ("203.0.113.9", 443)
+
+        addon.next_layer(nextlayer)
+
+        assert isinstance(nextlayer.layer, _proxy_layers.TCPLayer)
+
+    def test_unresolved_ip_is_still_denied(self):
+        addon = self._addon()
+        addon._layer_chooser.picks = _proxy_layers.TCPLayer
+        nextlayer = _make_next_layer()
+        nextlayer.context.server.address = ("203.0.113.9", 443)
+
+        addon.next_layer(nextlayer)
+
+        assert isinstance(nextlayer.layer, common.DenyLayer)
+
+    def test_disallowed_download_host_is_still_denied(self):
+        addon = CursorAddon()
+        addon.network_rules = [{"action": "deny", "host": "*"}]
+        addon._tls_passthrough_ips["downloads.cursor.com"] = {"203.0.113.9"}
+        addon._layer_chooser.picks = _proxy_layers.TCPLayer
+        nextlayer = _make_next_layer()
+        nextlayer.context.server.address = ("203.0.113.9", 443)
+
+        addon.next_layer(nextlayer)
+
+        assert isinstance(nextlayer.layer, common.DenyLayer)
+
+    def test_resolved_api_host_is_relayed(self):
+        addon = self._addon()
+        addon._tls_passthrough_ips["api2.cursor.sh"] = {"203.0.113.11"}
+        addon._layer_chooser.picks = _proxy_layers.TCPLayer
+        nextlayer = _make_next_layer()
+        nextlayer.context.server.address = ("203.0.113.11", 443)
+
+        addon.next_layer(nextlayer)
+
+        assert isinstance(nextlayer.layer, _proxy_layers.TCPLayer)
+
+
+class TestCursorApiKeyExport:
+    def test_cursor_env_receives_real_api_key(self, tmp_path):
+        settings = {"secrets": {
+            "CURSOR_API_KEY": {"value": "crsr_test_key", "hosts": ["*.cursor.sh"]},
+            "GITHUB_TOKEN": {"value": "gh_test", "hosts": ["github.com"]},
+        }}
+        settings_path = tmp_path / "settings.json"
+        settings_path.write_text(json.dumps(settings))
+        env_path = tmp_path / "sandcat.env"
+        addon = CursorAddon()
+        with patch(f"{_COMMON}.SETTINGS_PATHS", [str(settings_path)]), \
+             patch(f"{_COMMON}.SANDCAT_ENV_PATH", str(env_path)):
+            addon.load(MagicMock())
+        content = env_path.read_text()
+        assert "export CURSOR_API_KEY=crsr_test_key" in content
+        assert "SANDCAT_PLACEHOLDER_CURSOR_API_KEY" not in content
+        assert "export GITHUB_TOKEN=SANDCAT_PLACEHOLDER_GITHUB_TOKEN" in content
+
+    def test_claude_keeps_cursor_key_as_placeholder(self, tmp_path):
+        settings = {"secrets": {
+            "CURSOR_API_KEY": {"value": "crsr_test_key", "hosts": ["*.cursor.sh"]},
+        }}
+        settings_path = tmp_path / "settings.json"
+        settings_path.write_text(json.dumps(settings))
+        env_path = tmp_path / "sandcat.env"
+        addon = ClaudeAddon()
+        with patch(f"{_COMMON}.SETTINGS_PATHS", [str(settings_path)]), \
+             patch(f"{_COMMON}.SANDCAT_ENV_PATH", str(env_path)):
+            addon.load(MagicMock())
+        content = env_path.read_text()
+        assert "export CURSOR_API_KEY=SANDCAT_PLACEHOLDER_CURSOR_API_KEY" in content
+        assert "crsr_test_key" not in content
+
+    def test_empty_cursor_key_is_not_exported(self, tmp_path):
+        settings = {"secrets": {
+            "CURSOR_API_KEY": {"value": "", "hosts": ["*.cursor.sh"]},
+        }}
+        settings_path = tmp_path / "settings.json"
+        settings_path.write_text(json.dumps(settings))
+        env_path = tmp_path / "sandcat.env"
+        addon = CursorAddon()
+        with patch(f"{_COMMON}.SETTINGS_PATHS", [str(settings_path)]), \
+             patch(f"{_COMMON}.SANDCAT_ENV_PATH", str(env_path)):
+            addon.load(MagicMock())
+        content = env_path.read_text()
+        assert "CURSOR_API_KEY" not in content
 
 
 # ---------------------------------------------------------------------------

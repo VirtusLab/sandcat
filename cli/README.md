@@ -128,10 +128,11 @@ Options:
 - `--secret-provider` - `none`, `1password`, or `protonpass` (optional; default `none`)
 - `--1password` - Deprecated alias for `--secret-provider 1password`
 
-Note: Cursor agent support uses placeholder-based API key substitution and
-Sandcat-managed CLI settings (`cursor.cli` in settings — permissions, model,
-network flags). Put the API key in `secrets.CURSOR_API_KEY`, not in
-`cursor.cli`. See the main README Cursor section for details.
+Note: Cursor agent support writes `secrets.CURSOR_API_KEY` into the agent
+environment, because Grok Build sends that value on hosts Sandcat cannot
+decrypt. Other secrets stay placeholders. Sandcat-managed CLI settings live
+in `cursor.cli` (permissions, model, network flags), not the API key. See
+the main README Cursor section for details.
 
 #### `sandcat init settings`
 
@@ -259,7 +260,8 @@ editing `.devcontainer/compose-agent.override.yml` after init. See the main
   `projects/<workspace-id>/` only) into the agent container (Cursor agent
   only). `chats/`, `plugins/`, and `subagents/` stay in agent-home. Sandcat
   CLI settings (`cursor.cli` — not API keys) are merged into agent-home
-  `cli-config.json` at container startup — not host-mounted. API keys belong
-  in `secrets.CURSOR_API_KEY` and are substituted by mitmproxy.
+  `cli-config.json` at container startup — not host-mounted. The API key
+  belongs in `secrets.CURSOR_API_KEY` and is exported into the agent
+  environment, because those TLS sessions are not decrypted.
 - `SANDCAT_MOUNT_GIT_READONLY` - `true` to mount `.git/` directory as read-only
 - `SANDCAT_MOUNT_IDEA_READONLY` - `true` to mount `.idea/` directory as read-only (JetBrains)
